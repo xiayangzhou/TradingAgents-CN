@@ -14,6 +14,24 @@ from typing import Dict, Any, Optional, Union
 import json
 import toml
 
+
+def _ensure_utf8_stdio() -> None:
+    """在 Windows/受限控制台下强制标准流使用 UTF-8，避免 emoji/中文日志触发 charmap 编码错误。"""
+    os.environ.setdefault('PYTHONUTF8', '1')
+    os.environ.setdefault('PYTHONIOENCODING', 'utf-8')
+
+    for stream_name in ('stdout', 'stderr'):
+        stream = getattr(sys, stream_name, None)
+        if stream is None:
+            continue
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
+
+
+_ensure_utf8_stdio()
+
 # 注意：这里不能导入自己，会造成循环导入
 # 在日志系统初始化前，使用标准库自举日志器，避免未定义引用
 _bootstrap_logger = logging.getLogger("tradingagents.logging_manager")

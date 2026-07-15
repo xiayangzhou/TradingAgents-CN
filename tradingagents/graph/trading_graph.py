@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 from datetime import date
 from typing import Dict, Any, Tuple, List, Optional
+from collections.abc import Mapping
 import time
 
 from tradingagents.llm_clients import create_llm_client
@@ -34,6 +35,22 @@ from .setup import GraphSetup
 from .propagation import Propagator
 from .reflection import Reflector
 from .signal_processing import SignalProcessor
+
+
+def _merge_node_update(final_state: Dict[str, Any], node_name: str, node_update: Any):
+    """稳健合并 LangGraph 节点更新，避免非 dict 更新直接触发 dict.update 异常。"""
+    if isinstance(node_update, Mapping):
+        for key, value in node_update.items():
+            if isinstance(value, Mapping) and isinstance(final_state.get(key), Mapping):
+                merged_value = dict(final_state[key])
+                merged_value.update(value)
+                final_state[key] = merged_value
+            else:
+                final_state[key] = value
+        return
+
+    logger.warning(f"⚠️ [状态合并] 节点 {node_name} 返回非字典更新，类型={type(node_update).__name__}，改为按节点名保存")
+    final_state[node_name] = node_update
 
 
 def create_llm_by_provider(provider: str, model: str, backend_url: str, temperature: float, max_tokens: int, timeout: int, api_key: str = None, **extra_kwargs):
@@ -714,7 +731,7 @@ class TradingAgentsGraph:
                         final_state = init_agent_state.copy()
                     for node_name, node_update in chunk.items():
                         if not node_name.startswith('__'):
-                            final_state.update(node_update)
+                            _merge_node_update(final_state, node_name, node_update)
                 else:
                     # values 模式：chunk = {"messages": [...], ...}
                     if len(chunk.get("messages", [])) > 0:
@@ -756,7 +773,7 @@ class TradingAgentsGraph:
                         final_state = init_agent_state.copy()
                     for node_name, node_update in chunk.items():
                         if not node_name.startswith('__'):
-                            final_state.update(node_update)
+                            _merge_node_update(final_state, node_name, node_update)
             else:
                 # 原有的invoke模式（也需要计时）
                 logger.info("⏱️ 使用 invoke 模式执行分析（无进度回调）")
@@ -783,7 +800,7 @@ class TradingAgentsGraph:
                         final_state = init_agent_state.copy()
                     for node_name, node_update in chunk.items():
                         if not node_name.startswith('__'):
-                            final_state.update(node_update)
+                            _merge_node_update(final_state, node_name, node_update)
 
         # 记录最后一个节点的时间
         if current_node_name and current_node_start:
@@ -1111,34 +1128,33 @@ class TradingAgentsGraph:
 
     def _log_state(self, trade_date, final_state):
         """Log the final state to a JSON file."""
+        investment_debate_state = final_state.get("investment_debate_state") or {}
+        risk_debate_state = final_state.get("risk_debate_state") or {}
+
         self.log_states_dict[str(trade_date)] = {
-            "company_of_interest": final_state["company_of_interest"],
-            "trade_date": final_state["trade_date"],
-            "market_report": final_state["market_report"],
-            "sentiment_report": final_state["sentiment_report"],
-            "news_report": final_state["news_report"],
-            "fundamentals_report": final_state["fundamentals_report"],
+            "company_of_interest": final_state.get("company_of_interest", ""),
+            "trade_date": final_state.get("trade_date", ""),
+            "market_report": final_state.get("market_report", ""),
+            "sentiment_report": final_state.get("sentiment_report", ""),
+            "news_report": final_state.get("news_report", ""),
+            "fundamentals_report": final_state.get("fundamentals_report", ""),
             "investment_debate_state": {
-                "bull_history": final_state["investment_debate_state"]["bull_history"],
-                "bear_history": final_state["investment_debate_state"]["bear_history"],
-                "history": final_state["investment_debate_state"]["history"],
-                "current_response": final_state["investment_debate_state"][
-                    "current_response"
-                ],
-                "judge_decision": final_state["investment_debate_state"][
-                    "judge_decision"
-                ],
+                "bull_history": investment_debate_state.get("bull_history", ""),
+                "bear_history": investment_debate_state.get("bear_history", ""),
+                "history": investment_debate_state.get("history", ""),
+                "current_response": investment_debate_state.get("current_response", ""),
+                "judge_decision": investment_debate_state.get("judge_decision", ""),
             },
-            "trader_investment_decision": final_state["trader_investment_plan"],
+            "trader_investment_decision": final_state.get("trader_investment_plan", ""),
             "risk_debate_state": {
-                "risky_history": final_state["risk_debate_state"]["risky_history"],
-                "safe_history": final_state["risk_debate_state"]["safe_history"],
-                "neutral_history": final_state["risk_debate_state"]["neutral_history"],
-                "history": final_state["risk_debate_state"]["history"],
-                "judge_decision": final_state["risk_debate_state"]["judge_decision"],
+                "risky_history": risk_debate_state.get("risky_history", ""),
+                "safe_history": risk_debate_state.get("safe_history", ""),
+                "neutral_history": risk_debate_state.get("neutral_history", ""),
+                "history": risk_debate_state.get("history", ""),
+                "judge_decision": risk_debate_state.get("judge_decision", ""),
             },
-            "investment_plan": final_state["investment_plan"],
-            "final_trade_decision": final_state["final_trade_decision"],
+            "investment_plan": final_state.get("investment_plan", ""),
+            "final_trade_decision": final_state.get("final_trade_decision", ""),
         }
 
         # Save to file

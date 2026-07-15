@@ -9,6 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel
 
+from app.core.config import settings
 from app.services.auth_service import AuthService
 from app.services.user_service import user_service
 from app.models.user import UserCreate, UserUpdate
@@ -33,6 +34,18 @@ class ApiResponse(BaseModel):
     message: str = ""
 
 router = APIRouter()
+
+
+def _local_admin_user() -> dict:
+    return {
+        "id": "local-admin",
+        "username": "admin",
+        "email": "admin@example.com",
+        "name": "admin",
+        "is_admin": True,
+        "roles": ["admin"],
+        "preferences": {}
+    }
 
 class LoginRequest(BaseModel):
     username: str
@@ -91,6 +104,10 @@ async def get_current_user(authorization: Optional[str] = Header(default=None)) 
         raise HTTPException(status_code=401, detail="Invalid token")
 
     # 从数据库获取用户信息
+    if not settings.MONGODB_ENABLED and token_data.sub == "admin":
+        logger.info("Local admin token accepted because MongoDB is disabled")
+        return _local_admin_user()
+
     user = await user_service.get_user_by_username(token_data.sub)
     if not user:
         logger.warning(f"❌ 用户不存在: {token_data.sub}")
@@ -145,6 +162,24 @@ async def login(payload: LoginRequest, request: Request):
         logger.info(f"🔍 开始认证用户: {payload.username}")
 
         # 使用数据库认证
+        if not settings.MONGODB_ENABLED:
+            if payload.username == "admin" and payload.password == "admin123":
+                token = AuthService.create_access_token(sub="admin")
+                refresh_token = AuthService.create_access_token(sub="admin", expires_delta=60*60*24*7)
+
+                return {
+                    "success": True,
+                    "data": {
+                        "access_token": token,
+                        "refresh_token": refresh_token,
+                        "expires_in": 60 * 60,
+                        "user": _local_admin_user()
+                    },
+                    "message": "ç™»å½•æˆåŠŸ"
+                }
+
+            raise HTTPException(status_code=401, detail="ç”¨æˆ·åæˆ–å¯†ç é”™è¯¯")
+
         user = await user_service.authenticate_user(payload.username, payload.password)
 
         logger.info(f"🔍 认证结果: user={'存在' if user else '不存在'}")

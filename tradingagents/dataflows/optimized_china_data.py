@@ -19,6 +19,12 @@ from tradingagents.config.runtime_settings import get_float, get_timezone_name
 from tradingagents.utils.logging_manager import get_logger
 logger = get_logger('agents')
 
+
+def _format_cn_date(dt: datetime) -> str:
+    """避免 Windows locale/strftime 在中文格式串上触发编码错误。"""
+    return f"{dt.year}年{dt.month:02d}月{dt.day:02d}日"
+
+
 # 导入 MongoDB 缓存适配器
 from .cache.mongodb_cache_adapter import get_mongodb_cache_adapter, get_stock_data_with_fallback, get_financial_data_with_fallback
 
@@ -487,7 +493,7 @@ class OptimizedChinaDataProvider:
 - **股票名称**: {company_name}
 - **当前股价**: {current_price}
 - **涨跌幅**: {change_pct}
-- **分析日期**: {datetime.now(ZoneInfo(get_timezone_name())).strftime('%Y年%m月%d日')}{data_source_note}
+- **分析日期**: {_format_cn_date(datetime.now(ZoneInfo(get_timezone_name())))}{data_source_note}
 
 ## 💰 核心财务指标
 - **总市值**: {financial_estimates.get('total_mv', 'N/A')}
@@ -518,7 +524,7 @@ class OptimizedChinaDataProvider:
 - **当前股价**: {current_price}
 - **涨跌幅**: {change_pct}
 - **成交量**: {volume}
-- **分析日期**: {datetime.now(ZoneInfo(get_timezone_name())).strftime('%Y年%m月%d日')}{data_source_note}
+- **分析日期**: {_format_cn_date(datetime.now(ZoneInfo(get_timezone_name())))}{data_source_note}
 
 ## 💰 财务数据分析
 
@@ -577,7 +583,7 @@ class OptimizedChinaDataProvider:
 - **当前股价**: {current_price}
 - **涨跌幅**: {change_pct}
 - **成交量**: {volume}
-- **分析日期**: {datetime.now(ZoneInfo(get_timezone_name())).strftime('%Y年%m月%d日')}{data_source_note}
+- **分析日期**: {_format_cn_date(datetime.now(ZoneInfo(get_timezone_name())))}{data_source_note}
 
 ## 💰 财务数据分析
 
