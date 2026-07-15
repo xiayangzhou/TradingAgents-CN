@@ -4,9 +4,23 @@ TradingAgents-CN Streamlit Web界面
 基于Streamlit的股票分析Web应用程序
 """
 
-import streamlit as st
 import os
 import sys
+
+# 在尽可能早的阶段设置编码与 protobuf 兼容选项，避免 Windows 控制台和 chromadb/opentelemetry 导入异常
+os.environ.setdefault("PYTHONUTF8", "1")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+
+for _stream_name in ("stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    if _stream is not None:
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+import streamlit as st
 import json
 from pathlib import Path
 import datetime

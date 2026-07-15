@@ -191,20 +191,27 @@ async def init_database():
     global mongo_client, mongo_db, redis_client, redis_pool
 
     try:
-        # 初始化MongoDB
-        await db_manager.init_mongodb()
-        mongo_client = db_manager.mongo_client
-        mongo_db = db_manager.mongo_db
+        if settings.MONGODB_ENABLED:
+            # 初始化MongoDB
+            await db_manager.init_mongodb()
+            mongo_client = db_manager.mongo_client
+            mongo_db = db_manager.mongo_db
+        else:
+            logger.warning("MongoDB is disabled; database-backed features will be unavailable")
 
-        # 初始化Redis
-        await db_manager.init_redis()
-        redis_client = db_manager.redis_client
-        redis_pool = db_manager.redis_pool
+        if settings.REDIS_ENABLED:
+            # 初始化Redis
+            await db_manager.init_redis()
+            redis_client = db_manager.redis_client
+            redis_pool = db_manager.redis_pool
+        else:
+            logger.warning("Redis is disabled; cache and queue features will be unavailable")
 
         logger.info("🎉 所有数据库连接初始化完成")
 
         # 🔥 初始化数据库视图和索引
-        await init_database_views_and_indexes()
+        if settings.MONGODB_ENABLED:
+            await init_database_views_and_indexes()
 
     except Exception as e:
         logger.error(f"💥 数据库初始化失败: {e}")

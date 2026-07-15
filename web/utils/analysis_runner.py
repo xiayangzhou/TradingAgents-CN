@@ -4,6 +4,20 @@
 
 import sys
 import os
+
+# 在分析线程导入重依赖前设置编码与 protobuf 兼容选项
+os.environ.setdefault("PYTHONUTF8", "1")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+
+for _stream_name in ("stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    if _stream is not None:
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 import uuid
 from pathlib import Path
 from datetime import datetime
@@ -311,7 +325,7 @@ def run_stock_analysis(stock_symbol, analysis_date, analysts, research_depth, ll
 
         # 根据LLM提供商设置不同的配置
         if llm_provider == "dashscope":
-            config["backend_url"] = "https://dashscope.aliyuncs.com/api/v1"
+            config["backend_url"] = "https://dashscope.aliyuncs.com/compatible-mode/v1"
         elif llm_provider == "deepseek":
             config["backend_url"] = "https://api.deepseek.com"
         elif llm_provider == "qianfan":

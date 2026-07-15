@@ -15,6 +15,7 @@ dependencies = [
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
     "python-multipart>=0.0.6",
+    "protobuf>=3.20.0,<4.0.0",  # 修复 chromadb/opentelemetry 与 protobuf 7.x 的兼容性问题
 
     # 数据库和缓存
     "motor>=3.3.0",

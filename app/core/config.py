@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     ALLOWED_HOSTS: List[str] = Field(default_factory=lambda: ["*"])
 
     # MongoDB配置
+    MONGODB_ENABLED: bool = Field(default=True)
     MONGODB_HOST: str = Field(default="localhost")
     MONGODB_PORT: int = Field(default=27017)
     MONGODB_USERNAME: str = Field(default="")
@@ -104,6 +105,7 @@ class Settings(BaseSettings):
         }
 
     # Redis配置
+    REDIS_ENABLED: bool = Field(default=True)
     REDIS_HOST: str = Field(default="localhost")
     REDIS_PORT: int = Field(default=6379)
     REDIS_PASSWORD: str = Field(default="")
