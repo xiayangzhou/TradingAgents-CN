@@ -214,20 +214,13 @@ def render_sidebar():
         # AI模型配置
         st.markdown("### 🧠 AI模型配置")
 
-        # LLM提供商选择
+        # LLM提供商选择（仅保留 GitHub Copilot）
         llm_provider = st.selectbox(
             "LLM提供商",
-            options=["dashscope", "deepseek", "google", "openai", "openrouter", "siliconflow", "custom_openai", "qianfan"],
-            index=["dashscope", "deepseek", "google", "openai", "openrouter", "siliconflow", "custom_openai", "qianfan"].index(st.session_state.llm_provider) if st.session_state.llm_provider in ["dashscope", "deepseek", "google", "openai", "openrouter", "siliconflow", "custom_openai", "qianfan"] else 0,
+            options=["github_copilot"],
+            index=0,
             format_func=lambda x: {
-                "dashscope": "🇨🇳 阿里百炼",
-                "deepseek": "🚀 DeepSeek V3",
-                "google": "🌟 Google AI",
-                "openai": "🤖 OpenAI",
-                "openrouter": "🌐 OpenRouter",
-                "siliconflow": "🇨🇳 硅基流动",
-                "custom_openai": "🔧 自定义OpenAI端点",
-                "qianfan": "🧠 文心一言（千帆）"
+                "github_copilot": "🐙 GitHub Copilot",
             }[x],
             help="选择AI模型提供商",
             key="llm_provider_select"
@@ -248,7 +241,38 @@ def render_sidebar():
             st.session_state.llm_provider = llm_provider
 
         # 根据提供商显示不同的模型选项
-        if llm_provider == "dashscope":
+        if llm_provider == "github_copilot":
+            github_copilot_options = ["gpt-5.6-sol", "gpt-4o"]
+
+            # 获取当前选择的索引
+            current_index = 0  # 默认选择 gpt-5.6-sol
+            if st.session_state.llm_model in github_copilot_options:
+                current_index = github_copilot_options.index(st.session_state.llm_model)
+
+            llm_model = st.selectbox(
+                "模型版本",
+                options=github_copilot_options,
+                index=current_index,
+                format_func=lambda x: {
+                    "gpt-5.6-sol": "GPT-5.6 Sol - 旗舰（默认）",
+                    "gpt-4o": "GPT-4o - 均衡"
+                }[x],
+                help="选择用于分析的 GitHub Copilot 模型",
+                key="github_copilot_model_select"
+            )
+
+            # 更新session state和持久化存储
+            if st.session_state.llm_model != llm_model:
+                logger.debug(f"🔄 [Persistence] GitHub Copilot模型变更: {st.session_state.llm_model} → {llm_model}")
+            st.session_state.llm_model = llm_model
+            logger.debug(f"💾 [Persistence] GitHub Copilot模型已保存: {llm_model}")
+
+            # 保存到持久化存储
+            save_model_selection(st.session_state.llm_provider, st.session_state.model_category, llm_model)
+
+            # GitHub Copilot特殊提示
+            st.info("💡 **GitHub Copilot配置**: 在.env文件中设置 COPILOT_GITHUB_TOKEN（GitHub 账号 token）")
+        elif llm_provider == "dashscope":
             dashscope_options = ["qwen-turbo", "qwen-plus-latest", "qwen-max"]
 
             # 获取当前选择的索引

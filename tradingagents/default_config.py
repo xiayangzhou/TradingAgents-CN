@@ -9,10 +9,12 @@ DEFAULT_CONFIG = {
         "dataflows/data_cache",
     ),
     # LLM settings
-    "llm_provider": "openai",
-    "deep_think_llm": "o4-mini",
-    "quick_think_llm": "gpt-4o-mini",
-    "backend_url": "https://api.openai.com/v1",
+    "llm_provider": "github_copilot",
+    "deep_think_llm": "gpt-5.6-sol",
+    "quick_think_llm": "gpt-5.6-sol",
+    # Left empty on purpose: the Copilot base URL is derived from the token's
+    # proxy-ep. Set only to override for testing or a self-hosted proxy.
+    "backend_url": "",
     # Debate and discussion settings
     "max_debate_rounds": 1,
     "max_risk_discuss_rounds": 1,

@@ -57,25 +57,15 @@ def create_llm_by_provider(provider: str, model: str, backend_url: str, temperat
 
     normalized_provider = normalize_provider_key(provider)
 
-    if normalized_provider in {"openai", "siliconflow", "openrouter", "aihubmix", "ollama", "deepseek", "qwen", "glm", "custom_openai", "qianfan"}:
-        if not api_key:
-            if normalized_provider == "siliconflow":
-                api_key = os.getenv('SILICONFLOW_API_KEY')
-            elif normalized_provider == "openrouter":
-                api_key = os.getenv('OPENROUTER_API_KEY') or os.getenv('OPENAI_API_KEY')
-            elif normalized_provider == "openai":
-                api_key = os.getenv('OPENAI_API_KEY')
-            else:
-                env_key = env_key_for_provider(normalized_provider)
-                if env_key:
-                    api_key = os.getenv(env_key)
-
-        factory_provider = "openai" if normalized_provider == "siliconflow" else normalized_provider
+    if normalized_provider == "github_copilot":
+        # Dedicated Copilot lifecycle: the client handles GitHub-token -> Copilot
+        # token exchange, dynamic base URL, IDE headers and transport selection.
+        # An explicitly-passed api_key is treated as the GitHub source token.
         client = create_llm_client(
-            provider=factory_provider,
+            provider="github_copilot",
             model=model,
-            base_url=backend_url,
-            api_key=api_key,
+            base_url=backend_url or None,
+            github_token=api_key,
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout,
@@ -83,67 +73,10 @@ def create_llm_by_provider(provider: str, model: str, backend_url: str, temperat
         )
         return client.get_llm()
 
-    if normalized_provider == "google":
-        # 优先使用传入的 API Key，否则从环境变量读取
-        google_api_key = api_key or os.getenv('GOOGLE_API_KEY')
-        if not google_api_key:
-            raise ValueError("使用Google需要设置GOOGLE_API_KEY环境变量或在数据库中配置API Key")
-
-        client = create_llm_client(
-            provider="google",
-            model=model,
-            base_url=backend_url if backend_url else None,
-            api_key=google_api_key,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            timeout=timeout,
-            **extra_kwargs,
-        )
-        return client.get_llm()
-
-    elif normalized_provider == "anthropic":
-        from langchain_anthropic import ChatAnthropic
-
-        return ChatAnthropic(
-            model=model,
-            base_url=backend_url,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            timeout=timeout,
-            **extra_kwargs,
-        )
-
-    else:
-        # 🔧 自定义厂家：使用 OpenAI 兼容模式
-        logger.info(f"🔧 使用 OpenAI 兼容模式处理自定义厂家: {provider}")
-
-        # 尝试从环境变量获取 API Key（支持多种命名格式）
-        api_key_candidates = [
-            f"{provider.upper()}_API_KEY",  # 例如: KYX_API_KEY
-            f"{provider}_API_KEY",          # 例如: kyx_API_KEY
-            "CUSTOM_OPENAI_API_KEY"         # 通用环境变量
-        ]
-
-        custom_api_key = None
-        for env_var in api_key_candidates:
-            custom_api_key = os.getenv(env_var)
-            if custom_api_key:
-                logger.info(f"✅ 从环境变量 {env_var} 获取到 API Key")
-                break
-
-        if not custom_api_key:
-            logger.warning(f"⚠️ 未找到自定义厂家 {provider} 的 API Key，尝试使用默认配置")
-
-        from langchain_openai import ChatOpenAI
-
-        return ChatOpenAI(
-            model=model,
-            base_url=backend_url,
-            api_key=custom_api_key,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            timeout=timeout
-        )
+    # 本项目仅支持 GitHub Copilot 作为 LLM 提供商，其他 provider 已移除。
+    raise ValueError(
+        f"不支持的 LLM 提供商 '{provider}'。本项目仅支持 GitHub Copilot（github_copilot）。"
+    )
 
 
 def _create_provider_pair(
@@ -186,6 +119,25 @@ def _create_provider_pair(
         **quick_extra_kwargs,
     )
     return deep_llm, quick_llm
+
+
+def _merge_node_update(final_state: Dict[str, Any], node_update: Any) -> None:
+    """Safely merge a LangGraph ``updates``-mode node value into ``final_state``.
+
+    In ``updates`` mode a node value is normally the state-delta dict, but
+    LangGraph may also yield a list of such dicts (e.g. when a node runs more
+    than once via the Send API or a loop). Merging a list directly with
+    ``dict.update`` raises "dictionary update sequence element ... length N",
+    so we normalize to always merge dicts.
+    """
+    if node_update is None:
+        return
+    if isinstance(node_update, dict):
+        final_state.update(node_update)
+    elif isinstance(node_update, (list, tuple)):
+        for item in node_update:
+            if isinstance(item, dict):
+                final_state.update(item)
 
 
 class TradingAgentsGraph:
@@ -268,6 +220,25 @@ class TradingAgentsGraph:
             )
 
             logger.info(f"✅ [混合模式] LLM 实例创建成功")
+
+        elif normalized_provider == "github_copilot":
+            # GitHub Copilot：由专用客户端处理 token 兑换、动态端点与请求头。
+            # api_key 若存在则作为 GitHub 源 token；否则从环境变量解析。
+            logger.info(f"🔧 [GitHub Copilot-快速模型] max_tokens={quick_max_tokens}, temperature={quick_temperature}, timeout={quick_timeout}s")
+            logger.info(f"🔧 [GitHub Copilot-深度模型] max_tokens={deep_max_tokens}, temperature={deep_temperature}, timeout={deep_timeout}s")
+            self.deep_thinking_llm, self.quick_thinking_llm = _create_provider_pair(
+                provider="github_copilot",
+                config=self.config,
+                quick_temperature=quick_temperature,
+                quick_max_tokens=quick_max_tokens,
+                quick_timeout=quick_timeout,
+                deep_temperature=deep_temperature,
+                deep_max_tokens=deep_max_tokens,
+                deep_timeout=deep_timeout,
+                backend_url=self.config.get("backend_url") or None,
+                api_key=self.config.get("quick_api_key") or self.config.get("deep_api_key"),
+            )
+            logger.info("✅ [GitHub Copilot] 已通过 llm_clients 初始化成功并应用用户配置的模型参数")
 
         elif normalized_provider in {"openai", "siliconflow", "openrouter", "aihubmix", "ollama"}:
             provider = normalized_provider
@@ -714,7 +685,7 @@ class TradingAgentsGraph:
                         final_state = init_agent_state.copy()
                     for node_name, node_update in chunk.items():
                         if not node_name.startswith('__'):
-                            final_state.update(node_update)
+                            _merge_node_update(final_state, node_update)
                 else:
                     # values 模式：chunk = {"messages": [...], ...}
                     if len(chunk.get("messages", [])) > 0:
@@ -756,34 +727,20 @@ class TradingAgentsGraph:
                         final_state = init_agent_state.copy()
                     for node_name, node_update in chunk.items():
                         if not node_name.startswith('__'):
-                            final_state.update(node_update)
+                            _merge_node_update(final_state, node_update)
             else:
                 # 原有的invoke模式（也需要计时）
                 logger.info("⏱️ 使用 invoke 模式执行分析（无进度回调）")
-                # 使用stream模式以便计时，但不发送进度更新
+                # 无进度回调时使用 values 模式：每个 chunk 都是完整状态，
+                # 最后一个 chunk 即为最终状态。
                 trace = []
                 final_state = None
                 for chunk in self.graph.stream(init_agent_state, **args):
-                    # 记录节点计时
-                    for node_name in chunk.keys():
-                        if not node_name.startswith('__'):
-                            # 如果有上一个节点，记录其结束时间
-                            if current_node_name and current_node_start:
-                                elapsed = time.time() - current_node_start
-                                node_timings[current_node_name] = elapsed
-                                logger.info(f"⏱️ [{current_node_name}] 耗时: {elapsed:.2f}秒")
-
-                            # 开始新节点计时
-                            current_node_name = node_name
-                            current_node_start = time.time()
-                            break
-
-                    # 累积状态更新
-                    if final_state is None:
-                        final_state = init_agent_state.copy()
-                    for node_name, node_update in chunk.items():
-                        if not node_name.startswith('__'):
-                            final_state.update(node_update)
+                    if not isinstance(chunk, dict):
+                        continue
+                    # values 模式下 chunk 为完整状态，直接保留最后一次。
+                    final_state = chunk
+                    trace.append(chunk)
 
         # 记录最后一个节点的时间
         if current_node_name and current_node_start:
@@ -827,7 +784,7 @@ class TradingAgentsGraph:
             model_info = "Unknown"
 
         # 处理决策并添加模型信息
-        decision = self.process_signal(final_state["final_trade_decision"], company_name)
+        decision = self.process_signal(final_state.get("final_trade_decision", ""), company_name)
         decision['model_info'] = model_info
 
         # Return decision and processed signal
@@ -1111,34 +1068,35 @@ class TradingAgentsGraph:
 
     def _log_state(self, trade_date, final_state):
         """Log the final state to a JSON file."""
+        # Debate sub-states may be partially populated depending on which nodes
+        # ran, so read every field defensively to avoid KeyError at the end of
+        # an otherwise-successful analysis.
+        investment_debate = final_state.get("investment_debate_state", {}) or {}
+        risk_debate = final_state.get("risk_debate_state", {}) or {}
         self.log_states_dict[str(trade_date)] = {
-            "company_of_interest": final_state["company_of_interest"],
-            "trade_date": final_state["trade_date"],
-            "market_report": final_state["market_report"],
-            "sentiment_report": final_state["sentiment_report"],
-            "news_report": final_state["news_report"],
-            "fundamentals_report": final_state["fundamentals_report"],
+            "company_of_interest": final_state.get("company_of_interest", ""),
+            "trade_date": final_state.get("trade_date", ""),
+            "market_report": final_state.get("market_report", ""),
+            "sentiment_report": final_state.get("sentiment_report", ""),
+            "news_report": final_state.get("news_report", ""),
+            "fundamentals_report": final_state.get("fundamentals_report", ""),
             "investment_debate_state": {
-                "bull_history": final_state["investment_debate_state"]["bull_history"],
-                "bear_history": final_state["investment_debate_state"]["bear_history"],
-                "history": final_state["investment_debate_state"]["history"],
-                "current_response": final_state["investment_debate_state"][
-                    "current_response"
-                ],
-                "judge_decision": final_state["investment_debate_state"][
-                    "judge_decision"
-                ],
+                "bull_history": investment_debate.get("bull_history", ""),
+                "bear_history": investment_debate.get("bear_history", ""),
+                "history": investment_debate.get("history", ""),
+                "current_response": investment_debate.get("current_response", ""),
+                "judge_decision": investment_debate.get("judge_decision", ""),
             },
-            "trader_investment_decision": final_state["trader_investment_plan"],
+            "trader_investment_decision": final_state.get("trader_investment_plan", ""),
             "risk_debate_state": {
-                "risky_history": final_state["risk_debate_state"]["risky_history"],
-                "safe_history": final_state["risk_debate_state"]["safe_history"],
-                "neutral_history": final_state["risk_debate_state"]["neutral_history"],
-                "history": final_state["risk_debate_state"]["history"],
-                "judge_decision": final_state["risk_debate_state"]["judge_decision"],
+                "risky_history": risk_debate.get("risky_history", ""),
+                "safe_history": risk_debate.get("safe_history", ""),
+                "neutral_history": risk_debate.get("neutral_history", ""),
+                "history": risk_debate.get("history", ""),
+                "judge_decision": risk_debate.get("judge_decision", ""),
             },
-            "investment_plan": final_state["investment_plan"],
-            "final_trade_decision": final_state["final_trade_decision"],
+            "investment_plan": final_state.get("investment_plan", ""),
+            "final_trade_decision": final_state.get("final_trade_decision", ""),
         }
 
         # Save to file
@@ -1148,8 +1106,9 @@ class TradingAgentsGraph:
         with open(
             f"eval_results/{self.ticker}/TradingAgentsStrategy_logs/full_states_log.json",
             "w",
+            encoding="utf-8",
         ) as f:
-            json.dump(self.log_states_dict, f, indent=4)
+            json.dump(self.log_states_dict, f, indent=4, ensure_ascii=False)
 
     def reflect_and_remember(self, returns_losses):
         """Reflect on decisions and update memory based on returns."""

@@ -23,54 +23,10 @@ ANALYST_ORDER = [
 
 PROVIDER_OPTIONS: List[Dict[str, str]] = [
     {
-        "label": "阿里百炼 (DashScope)",
-        "key": "qwen",
-        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    },
-    {
-        "label": "DeepSeek",
-        "key": "deepseek",
-        "base_url": "https://api.deepseek.com",
-    },
-    {
-        "label": "OpenAI",
-        "key": "openai",
-        "base_url": "https://api.openai.com/v1",
-    },
-    {
-        "label": "🔧 自定义OpenAI端点",
-        "key": "custom_openai",
-        "base_url": "custom",
-    },
-    {
-        "label": "Anthropic",
-        "key": "anthropic",
-        "base_url": "https://api.anthropic.com/",
-    },
-    {
-        "label": "Google",
-        "key": "google",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta",
-    },
-    {
-        "label": "OpenRouter",
-        "key": "openrouter",
-        "base_url": "https://openrouter.ai/api/v1",
-    },
-    {
-        "label": "AiHubMix",
-        "key": "aihubmix",
-        "base_url": "https://aihubmix.com/v1",
-    },
-    {
-        "label": "Ollama",
-        "key": "ollama",
-        "base_url": "http://localhost:11434/v1",
-    },
-    {
-        "label": "智谱 GLM",
-        "key": "glm",
-        "base_url": "https://open.bigmodel.cn/api/paas/v4/",
+        "label": "🐙 GitHub Copilot",
+        "key": "github_copilot",
+        # 留空：由 Copilot token 的 proxy-ep 动态推导
+        "base_url": "",
     },
 ]
 
@@ -255,7 +211,7 @@ def select_llm_provider() -> tuple[str, str]:
             for item in PROVIDER_OPTIONS
         ],
         default=(PROVIDER_OPTIONS[0]["key"], PROVIDER_OPTIONS[0]["base_url"]),
-        instruction="\n- 使用方向键导航 | Use arrow keys to navigate\n- 按回车键选择 | Press Enter to select\n- 🇨🇳 推荐使用阿里百炼 (默认选择)",
+        instruction="\n- 使用方向键导航 | Use arrow keys to navigate\n- 按回车键选择 | Press Enter to select\n- 🐙 仅支持 GitHub Copilot",
         style=questionary.Style(
             [
                 ("selected", "fg:green noinherit"),

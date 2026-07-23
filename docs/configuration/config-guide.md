@@ -93,11 +93,20 @@ config = {
 
 #### llm_provider
 - **类型**: `str`
-- **可选值**: `"openai"`, `"anthropic"`, `"google"`
-- **默认值**: `"openai"`
+- **可选值**: `"github_copilot"`, `"openai"`, `"anthropic"`, `"google"`
+- **默认值**: `"github_copilot"`
 - **说明**: 大语言模型提供商
 
 ```python
+# GitHub Copilot 配置（默认）
+config = {
+    "llm_provider": "github_copilot",
+    "backend_url": "",              # 由 token 的 proxy-ep 动态推导
+    "deep_think_llm": "gpt-5.6-sol",
+    "quick_think_llm": "gpt-5.6-sol",
+}
+# 环境变量: COPILOT_GITHUB_TOKEN=ghu_xxx
+
 # OpenAI 配置
 config = {
     "llm_provider": "openai",

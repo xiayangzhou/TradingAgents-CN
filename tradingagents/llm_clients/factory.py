@@ -33,19 +33,16 @@ def create_llm_client(
     provider_lower = normalize_provider_key(provider)
     provider_lower = _PROVIDER_ALIASES.get(provider_lower, provider_lower)
 
-    if provider_lower in _OPENAI_COMPATIBLE:
-        from .openai_client import OpenAIClient
+    if provider_lower == "github_copilot":
+        from .github_copilot import GitHubCopilotClient
 
-        return OpenAIClient(model, base_url, provider=provider_lower, **kwargs)
+        github_token = kwargs.pop("github_token", None) or kwargs.pop("api_key", None)
+        discovery = kwargs.pop("discovery", None)
+        return GitHubCopilotClient(
+            model, base_url, github_token=github_token, discovery=discovery, **kwargs
+        )
 
-    if provider_lower == "google":
-        from .google_client import GoogleClient
-
-        return GoogleClient(model, base_url, **kwargs)
-
-    if provider_lower == "anthropic":
-        from .anthropic_client import AnthropicClient
-
-        return AnthropicClient(model, base_url, **kwargs)
-
-    raise ValueError(f"Unsupported LLM provider: {provider}")
+    # 本项目仅支持 GitHub Copilot。
+    raise ValueError(
+        f"Unsupported LLM provider: {provider}. Only 'github_copilot' is supported."
+    )

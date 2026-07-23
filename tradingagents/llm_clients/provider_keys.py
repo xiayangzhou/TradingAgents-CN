@@ -17,6 +17,9 @@ _ALIASES = {
     "qianfan": "qianfan",
     "custom_openai": "custom_openai",
     "siliconflow": "siliconflow",
+    "github_copilot": "github_copilot",
+    "github": "github_copilot",
+    "copilot": "github_copilot",
 }
 
 _CANONICAL_ALIASES = {
@@ -55,6 +58,7 @@ def env_key_for_provider(provider: str) -> str:
         "siliconflow": "SILICONFLOW_API_KEY",
         "qianfan": "QIANFAN_API_KEY",
         "glm": "ZHIPU_API_KEY",
+        "github_copilot": "GITHUB_COPILOT_API_KEY",
     }
     return env_key_map.get(key, "")
 
@@ -73,6 +77,7 @@ def default_backend_url(provider: str) -> str:
         "qianfan": "https://qianfan.baidubce.com/v2",
         "siliconflow": "https://api.siliconflow.cn/v1",
         "glm": "https://open.bigmodel.cn/api/paas/v4/",
+        "github_copilot": "https://api.individual.githubcopilot.com",
     }
     return default_urls.get(key, "https://dashscope.aliyuncs.com/compatible-mode/v1")
 

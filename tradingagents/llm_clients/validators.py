@@ -13,6 +13,11 @@ VALID_MODELS = {
 def validate_model(provider: str, model: str) -> bool:
     provider_lower = provider.lower()
 
+    if provider_lower == "github_copilot":
+        # The bare ``gpt-5.6`` id does not exist; suffixed ids (e.g. ``-sol``)
+        # do. Real validation happens against dynamic /models discovery.
+        return model != "gpt-5.6"
+
     if provider_lower in ("ollama", "openrouter", "aihubmix", "custom_openai"):
         return True
 

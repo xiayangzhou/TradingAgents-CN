@@ -13,6 +13,34 @@ TradingAgents-CN 框架支持多种大语言模型提供商，包括 DeepSeek、
 
 ## 支持的 LLM 提供商
 
+### 0. 🐙 GitHub Copilot (默认)
+
+GitHub Copilot provider 实现了完整的凭据生命周期：用长期 GitHub token 兑换短期 Copilot token（约 30 分钟），到期前自动刷新，并从 token 的 `proxy-ep` 动态推导 API 地址。
+
+#### 凭据区分
+- **GitHub 源 token**（长期，如 `ghu_...`）：用于兑换，由你配置。
+- **短期 Copilot API token**：程序自动兑换与刷新，**无需**手动维护。
+
+#### 环境变量（按优先级读取）
+```bash
+COPILOT_GITHUB_TOKEN=ghu_xxx      # 推荐
+# 以下作为降级兼容： GH_TOKEN / GITHUB_TOKEN / GITHUB_COPILOT_API_KEY(legacy)
+```
+
+#### 配置示例
+```python
+github_copilot_config = {
+    "llm_provider": "github_copilot",
+    "deep_think_llm": "gpt-5.6-sol",
+    "quick_think_llm": "gpt-5.6-sol",
+    # 留空：由 token 的 proxy-ep 动态推导（仅测试/自建代理时手动设置）
+    "backend_url": "",
+    "github_copilot_discovery": True,
+}
+```
+
+> 注：模型 ID 带后缀（如 `gpt-5.6-sol`），裸 `gpt-5.6` 不存在。启用动态发现时会从账号 `/models` 列表验证可用模型。
+
 ### 1. 🇨🇳 DeepSeek (v0.1.7新增，推荐)
 
 #### 支持的模型

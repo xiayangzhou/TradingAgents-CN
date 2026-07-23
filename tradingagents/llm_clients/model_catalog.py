@@ -129,6 +129,18 @@ MODEL_OPTIONS: ProviderModeOptions = {
             ("Custom model ID", "custom"),
         ],
     },
+    "github_copilot": {
+        "quick": [
+            ("GPT-5.6 Sol - GitHub Copilot", "gpt-5.6-sol"),
+            ("GPT-4o - GitHub Copilot", "gpt-4o"),
+            ("Custom model ID", "custom"),
+        ],
+        "deep": [
+            ("GPT-5.6 Sol - GitHub Copilot", "gpt-5.6-sol"),
+            ("GPT-4o - GitHub Copilot", "gpt-4o"),
+            ("Custom model ID", "custom"),
+        ],
+    },
 }
 
 

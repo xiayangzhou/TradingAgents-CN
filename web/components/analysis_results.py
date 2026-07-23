@@ -156,7 +156,10 @@ def load_analysis_results(start_date=None, end_date=None, stock_symbol=None, ana
                 }
                 all_results.append(result)
 
-            mongodb_loaded = True
+            # 仅当 MongoDB 实际返回了数据时才视为"已加载"。
+            # 若连接失败或数据库为空，get_all_reports() 会返回空列表，
+            # 此时应继续回退到文件系统，避免历史列表显示为空。
+            mongodb_loaded = len(mongodb_results) > 0
             print(f"✅ 从MongoDB加载了 {len(mongodb_results)} 个分析结果")
 
         except Exception as e:
@@ -189,12 +192,43 @@ def load_analysis_results(start_date=None, end_date=None, stock_symbol=None, ana
             except Exception as e:
                 st.warning(f"读取分析结果文件 {result_file.name} 失败: {e}")
 
-        # 然后从实际的分析结果保存位置读取
-        project_results_dir = Path(__file__).parent.parent.parent / "data" / "analysis_results" / "detailed"
+        # 然后从实际的分析结果保存位置读取。
+        # 同时扫描多个候选目录：
+        #   1) data/analysis_results/detailed （旧位置）
+        #   2) results （report_exporter 默认写入位置）
+        #   3) TRADINGAGENTS_RESULTS_DIR 指定的目录（如有）
+        project_root = Path(__file__).parent.parent.parent
+        candidate_result_dirs = [
+            project_root / "data" / "analysis_results" / "detailed",
+            project_root / "results",
+        ]
+        env_results_dir = os.getenv("TRADINGAGENTS_RESULTS_DIR")
+        if env_results_dir:
+            env_path = (
+                Path(env_results_dir)
+                if os.path.isabs(env_results_dir)
+                else project_root / env_results_dir
+            )
+            candidate_result_dirs.append(env_path)
 
-        if project_results_dir.exists():
+        # 汇总所有候选目录下的股票目录，并去重（按解析后的绝对路径）
+        stock_dirs = []
+        seen_dirs = set()
+        for base_dir in candidate_result_dirs:
+            if not base_dir.exists():
+                continue
+            for stock_dir in base_dir.iterdir():
+                if not stock_dir.is_dir():
+                    continue
+                key = str(stock_dir.resolve())
+                if key in seen_dirs:
+                    continue
+                seen_dirs.add(key)
+                stock_dirs.append(stock_dir)
+
+        if stock_dirs:
             # 遍历股票代码目录
-            for stock_dir in project_results_dir.iterdir():
+            for stock_dir in stock_dirs:
                 if not stock_dir.is_dir():
                     continue
 

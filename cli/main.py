@@ -995,31 +995,14 @@ def check_api_keys(llm_provider: str) -> bool:
     missing_keys = []
     provider = llm_provider.lower()
 
-    # 检查LLM提供商对应的API密钥
-    if provider in {"qwen", "dashscope"}:
-        if not os.getenv("DASHSCOPE_API_KEY"):
-            missing_keys.append("DASHSCOPE_API_KEY (阿里百炼)")
-    elif provider == "deepseek":
-        if not os.getenv("DEEPSEEK_API_KEY"):
-            missing_keys.append("DEEPSEEK_API_KEY")
-    elif provider == "openai":
-        if not os.getenv("OPENAI_API_KEY"):
-            missing_keys.append("OPENAI_API_KEY")
-    elif provider == "custom_openai":
-        if not os.getenv("CUSTOM_OPENAI_API_KEY") and not os.getenv("OPENAI_API_KEY"):
-            missing_keys.append("CUSTOM_OPENAI_API_KEY / OPENAI_API_KEY")
-    elif provider == "openrouter":
-        if not os.getenv("OPENROUTER_API_KEY"):
-            missing_keys.append("OPENROUTER_API_KEY")
-    elif provider == "glm":
-        if not os.getenv("ZHIPU_API_KEY"):
-            missing_keys.append("ZHIPU_API_KEY")
-    elif provider == "anthropic":
-        if not os.getenv("ANTHROPIC_API_KEY"):
-            missing_keys.append("ANTHROPIC_API_KEY")
-    elif provider == "google":
-        if not os.getenv("GOOGLE_API_KEY"):
-            missing_keys.append("GOOGLE_API_KEY")
+    # 本项目仅支持 GitHub Copilot
+    if not (
+        os.getenv("COPILOT_GITHUB_TOKEN")
+        or os.getenv("GH_TOKEN")
+        or os.getenv("GITHUB_TOKEN")
+        or os.getenv("GITHUB_COPILOT_API_KEY")
+    ):
+        missing_keys.append("COPILOT_GITHUB_TOKEN (GitHub Copilot)")
 
     # 检查金融数据API密钥
     if not os.getenv("FINNHUB_API_KEY"):

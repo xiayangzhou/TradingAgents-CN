@@ -343,6 +343,9 @@ def _get_default_provider_by_model(model_name: str) -> str:
     """
     # 模型名称到供应商的默认映射
     model_provider_map = {
+        # GitHub Copilot
+        'gpt-5.6-sol': 'github_copilot',
+
         # 阿里百炼 (DashScope)
         'qwen-turbo': 'qwen',
         'qwen-plus': 'qwen',
@@ -372,7 +375,7 @@ def _get_default_provider_by_model(model_name: str) -> str:
         'chatglm3-6b': 'glm'
     }
 
-    provider = model_provider_map.get(model_name, 'qwen')  # 默认使用阿里百炼
+    provider = model_provider_map.get(model_name, 'github_copilot')  # 默认使用 GitHub Copilot
     logger.info(f"🔧 使用默认映射: {model_name} -> {provider}")
     return provider
 
@@ -879,7 +882,7 @@ class SimpleAnalysisService:
                     task_id=task_id,
                     analysts=request.parameters.selected_analysts or ["market", "fundamentals"],
                     research_depth=request.parameters.research_depth or "标准",
-                    llm_provider="dashscope"
+                    llm_provider="github_copilot"
                 )
                 logger.info(f"✅ [线程] 进度跟踪器创建完成: {task_id}")
                 return tracker
