@@ -191,7 +191,8 @@ const connectTaskWebSocket = (taskId: string) => {
   try {
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const host = window.location.host
-    const wsUrl = `${wsProtocol}//${host}/api/ws/task/${taskId}`
+    const basePath = import.meta.env.BASE_URL.replace(/\/$/, '')
+    const wsUrl = `${wsProtocol}//${host}${basePath}/api/ws/task/${taskId}`
 
     const ws = new WebSocket(wsUrl)
 

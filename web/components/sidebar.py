@@ -214,13 +214,14 @@ def render_sidebar():
         # AI模型配置
         st.markdown("### 🧠 AI模型配置")
 
-        # LLM提供商选择（仅保留 GitHub Copilot）
+        # LLM提供商选择（GitHub Copilot / Azure OpenAI）
         llm_provider = st.selectbox(
             "LLM提供商",
-            options=["github_copilot"],
+            options=["github_copilot", "azure"],
             index=0,
             format_func=lambda x: {
                 "github_copilot": "🐙 GitHub Copilot",
+                "azure": "☁️ Azure OpenAI",
             }[x],
             help="选择AI模型提供商",
             key="llm_provider_select"
@@ -272,6 +273,38 @@ def render_sidebar():
 
             # GitHub Copilot特殊提示
             st.info("💡 **GitHub Copilot配置**: 在.env文件中设置 COPILOT_GITHUB_TOKEN（GitHub 账号 token）")
+        elif llm_provider == "azure":
+            azure_options = ["gpt-5.6-terra", "gpt-4o", "gpt-4o-mini"]
+
+            # 获取当前选择的索引
+            current_index = 0  # 默认选择 gpt-5.6-terra
+            if st.session_state.llm_model in azure_options:
+                current_index = azure_options.index(st.session_state.llm_model)
+
+            llm_model = st.selectbox(
+                "模型版本（Azure 部署名）",
+                options=azure_options,
+                index=current_index,
+                format_func=lambda x: {
+                    "gpt-5.6-terra": "GPT-5.6 Terra - 旗舰（默认）",
+                    "gpt-4o": "GPT-4o - 均衡",
+                    "gpt-4o-mini": "GPT-4o Mini - 快速"
+                }.get(x, x),
+                help="选择用于分析的 Azure 部署（deployment name）",
+                key="azure_model_select"
+            )
+
+            # 更新session state和持久化存储
+            if st.session_state.llm_model != llm_model:
+                logger.debug(f"🔄 [Persistence] Azure模型变更: {st.session_state.llm_model} → {llm_model}")
+            st.session_state.llm_model = llm_model
+            logger.debug(f"💾 [Persistence] Azure模型已保存: {llm_model}")
+
+            # 保存到持久化存储
+            save_model_selection(st.session_state.llm_provider, st.session_state.model_category, llm_model)
+
+            # Azure 特殊提示
+            st.info("💡 **Azure OpenAI配置**: 在.env中设置 AZURE_OPENAI_API_KEY 与 AZURE_OPENAI_ENDPOINT（形如 https://<resource>.services.ai.azure.com/openai/v1），模型名使用 Azure 部署名")
         elif llm_provider == "dashscope":
             dashscope_options = ["qwen-turbo", "qwen-plus-latest", "qwen-max"]
 

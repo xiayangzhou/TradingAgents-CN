@@ -21,7 +21,7 @@ services:
       # 数据目录映射
       - ./data:/app/data
     env_file:
-      - .env
+      - .env.docker
     environment:
       PYTHONUNBUFFERED: 1
       PYTHONDONTWRITEBYTECODE: 1
@@ -66,6 +66,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.frontend
+      args:
+        # 公网通过 Caddy 以 /tradingagents/ 子路径暴露
+        VITE_BUILD_BASE: /tradingagents/
+        VITE_API_BASE_URL: /tradingagents
     image: tradingagents-frontend:v1.0.0-preview
     container_name: tradingagents-frontend
     ports:
@@ -80,7 +84,7 @@ services:
     networks:
       - tradingagents-network
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1/health"]
       interval: 30s
       timeout: 10s
       retries: 3

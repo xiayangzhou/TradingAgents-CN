@@ -141,6 +141,18 @@ MODEL_OPTIONS: ProviderModeOptions = {
             ("Custom model ID", "custom"),
         ],
     },
+    "azure": {
+        "quick": [
+            ("GPT-5.6 Terra - Azure deployment", "gpt-5.6-terra"),
+            ("GPT-4o Mini - Azure deployment", "gpt-4o-mini"),
+            ("Custom deployment name", "custom"),
+        ],
+        "deep": [
+            ("GPT-5.6 Terra - Azure deployment", "gpt-5.6-terra"),
+            ("GPT-4o - Azure deployment", "gpt-4o"),
+            ("Custom deployment name", "custom"),
+        ],
+    },
 }
 
 

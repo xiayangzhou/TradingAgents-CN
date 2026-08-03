@@ -13,6 +13,7 @@ _PROVIDER_ALIASES = {
 
 _OPENAI_COMPATIBLE = {
     "openai",
+    "azure",
     "deepseek",
     "qwen",
     "glm",
@@ -42,7 +43,14 @@ def create_llm_client(
             model, base_url, github_token=github_token, discovery=discovery, **kwargs
         )
 
-    # 本项目仅支持 GitHub Copilot。
+    if provider_lower in _OPENAI_COMPATIBLE:
+        from .openai_client import OpenAIClient
+
+        return OpenAIClient(model, base_url, provider=provider_lower, **kwargs)
+
+    # 仅支持 GitHub Copilot 与 OpenAI 兼容（含 Azure）提供商。
     raise ValueError(
-        f"Unsupported LLM provider: {provider}. Only 'github_copilot' is supported."
+        f"Unsupported LLM provider: {provider}. "
+        f"Supported: 'github_copilot' and OpenAI-compatible providers "
+        f"({', '.join(sorted(_OPENAI_COMPATIBLE))})."
     )

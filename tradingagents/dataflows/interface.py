@@ -1006,6 +1006,84 @@ def get_global_news_openai(curr_date):
     return response.output[1].content[0].text
 
 
+def get_finnhub_news_sentiment(ticker, curr_date, look_back_days: int = 7):
+    """使用 Finnhub 实时公司新闻作为美股情绪来源。
+
+    Finnhub 的 news_sentiment 端点为付费/已弃用（多返回 403），因此改用
+    company_news（实时可用）聚合近期新闻标题，并做轻量的关键词情绪倾向统计。
+
+    Args:
+        ticker: 股票代码
+        curr_date: 当前日期 yyyy-mm-dd
+        look_back_days: 回看天数
+    Returns:
+        str: 情绪分析报告；无数据或失败时返回空字符串
+    """
+    try:
+        import finnhub
+        import os
+
+        api_key = os.getenv('FINNHUB_API_KEY')
+        if not api_key:
+            logger.warning("⚠️ [Finnhub情绪] 未配置 FINNHUB_API_KEY")
+            return ""
+
+        end = datetime.strptime(curr_date, "%Y-%m-%d")
+        start = end - relativedelta(days=look_back_days)
+        client = finnhub.Client(api_key=api_key)
+        news = client.company_news(
+            ticker, _from=start.strftime("%Y-%m-%d"), to=end.strftime("%Y-%m-%d")
+        )
+        if not news:
+            return ""
+
+        # 轻量关键词情绪倾向统计
+        positive_kw = ("beat", "surge", "gain", "up", "rise", "growth", "record",
+                       "strong", "bullish", "upgrade", "profit", "outperform", "buy")
+        negative_kw = ("miss", "fall", "drop", "down", "decline", "loss", "weak",
+                       "bearish", "downgrade", "cut", "lawsuit", "probe", "sell", "warn")
+        pos = neg = 0
+        by_source = {}
+        lines = []
+        for item in news[:40]:
+            headline = (item.get("headline") or "").strip()
+            source = item.get("source") or "Unknown"
+            if not headline:
+                continue
+            by_source[source] = by_source.get(source, 0) + 1
+            low = headline.lower()
+            if any(k in low for k in positive_kw):
+                pos += 1
+            if any(k in low for k in negative_kw):
+                neg += 1
+            lines.append(f"- [{source}] {headline}")
+
+        total = len(lines)
+        if total == 0:
+            return ""
+
+        if pos > neg:
+            overall = f"偏正面（正面标题 {pos} / 负面标题 {neg}）"
+        elif neg > pos:
+            overall = f"偏负面（正面标题 {pos} / 负面标题 {neg}）"
+        else:
+            overall = f"中性（正面标题 {pos} / 负面标题 {neg}）"
+
+        source_summary = "、".join(f"{s}({c})" for s, c in sorted(by_source.items(), key=lambda x: -x[1])[:8])
+        report = (
+            f"**数据来源**: Finnhub 公司新闻（实时）\n"
+            f"**时间范围**: {start.strftime('%Y-%m-%d')} 至 {curr_date}\n"
+            f"**新闻总数**: {len(news)} 条（取近 {total} 条标题分析）\n"
+            f"**整体情绪倾向**: {overall}\n"
+            f"**主要来源**: {source_summary}\n\n"
+            f"### 近期新闻标题\n" + "\n".join(lines[:25])
+        )
+        return report
+    except Exception as e:
+        logger.warning(f"⚠️ [Finnhub情绪] 获取失败: {e}")
+        return ""
+
+
 def get_fundamentals_finnhub(ticker, curr_date):
     """
     使用Finnhub API获取股票基本面数据作为OpenAI的备选方案
@@ -1270,6 +1348,140 @@ def _get_fundamentals_alpha_vantage(ticker, curr_date, cache):
         return None
 
 
+def _format_yfinance_enrichment(ticker_obj) -> str:
+    """基于 yfinance Ticker 对象补充「内部人交易 / 机构持仓 / 分析师评级」等增强数据。
+
+    这些字段（``insider_transactions`` / ``institutional_holders`` / ``major_holders`` /
+    ``recommendations``）源自 SEC Form 4、13F 等披露，可显著丰富美股基本面原始数据。
+    每个子块都独立容错：任一字段缺失或 yfinance 版本差异都不会影响主流程，仅跳过该子块。
+
+    Returns:
+        str: 追加到基本面报告末尾的 Markdown 文本；无任何可用数据时返回空串。
+    """
+    sections = []
+
+    # 机构持仓概览（major_holders：内部人/机构持股比例，索引为标签）
+    try:
+        mh = ticker_obj.major_holders
+        if mh is not None and getattr(mh, "empty", True) is False:
+            label_map = {
+                "insidersPercentHeld": "内部人持股比例",
+                "institutionsPercentHeld": "机构持股比例",
+                "institutionsFloatPercentHeld": "机构占流通股比例",
+                "institutionsCount": "机构数量",
+            }
+            lines = []
+            for idx, row in mh.head(6).iterrows():
+                val = row.iloc[0] if hasattr(row, "iloc") else row
+                if val is None or str(val) == "nan":
+                    continue
+                label = label_map.get(str(idx), str(idx))
+                lines.append(f"- {label}: {val}")
+            if lines:
+                sections.append("## 持股结构概览\n" + "\n".join(lines))
+    except Exception:
+        pass
+
+    # 机构持仓 Top 榜（institutional_holders：来自 13F 披露）
+    try:
+        ih = ticker_obj.institutional_holders
+        if ih is not None and getattr(ih, "empty", True) is False:
+            lines = []
+            for _, row in ih.head(5).iterrows():
+                g = row.get if hasattr(row, "get") else (lambda k, d=None: d)
+                holder = g("Holder", "N/A")
+                shares = g("Shares", None)
+                pct = g("pctHeld", None)
+                extra = []
+                if shares is not None and str(shares) != "nan":
+                    try:
+                        extra.append(f"持股 {int(shares):,}")
+                    except Exception:
+                        extra.append(f"持股 {shares}")
+                if pct is not None and str(pct) != "nan":
+                    try:
+                        extra.append(f"占比 {float(pct)*100:.2f}%")
+                    except Exception:
+                        extra.append(f"占比 {pct}")
+                lines.append(f"- {holder}" + (f"（{', '.join(extra)}）" if extra else ""))
+            if lines:
+                sections.append("## 主要机构持仓（13F）\n" + "\n".join(lines))
+    except Exception:
+        pass
+
+    # 内部人交易（insider_transactions：来自 Form 4）
+    try:
+        it = ticker_obj.insider_transactions
+        if it is not None and getattr(it, "empty", True) is False:
+            it = it.head(8)
+            lines = []
+            for _, row in it.iterrows():
+                g = row.get if hasattr(row, "get") else (lambda k, d=None: d)
+                insider = g("Insider", "N/A")
+                text = g("Text", "") or g("Transaction", "")
+                shares = g("Shares", None)
+                date = g("Start Date", None)
+                piece = f"- {insider}"
+                if text:
+                    piece += f"：{text}"
+                if shares is not None and str(shares) != "nan":
+                    try:
+                        piece += f"（{int(shares):,} 股）"
+                    except Exception:
+                        pass
+                if date is not None and str(date) != "nan":
+                    piece += f" [{str(date)[:10]}]"
+                lines.append(piece)
+            if lines:
+                sections.append("## 内部人交易（Form 4，近期）\n" + "\n".join(lines))
+    except Exception:
+        pass
+
+    # 分析师评级变动（recommendations / upgrades_downgrades）
+    try:
+        rec = None
+        for attr in ("upgrades_downgrades", "recommendations"):
+            try:
+                rec = getattr(ticker_obj, attr)
+            except Exception:
+                rec = None
+            if rec is not None and getattr(rec, "empty", True) is False:
+                break
+        if rec is not None and getattr(rec, "empty", True) is False:
+            # upgrades_downgrades 以 GradeDate 为索引，取最近的若干条（按日期降序）
+            try:
+                rec = rec.sort_index(ascending=False)
+            except Exception:
+                pass
+            rec = rec.head(6) if hasattr(rec, "head") else rec
+            lines = []
+            for idx, row in rec.iterrows():
+                g = row.get if hasattr(row, "get") else (lambda k, d=None: d)
+                firm = g("Firm", "N/A")
+                to_grade = g("ToGrade", None) or g("To Grade", None)
+                from_grade = g("FromGrade", None) or g("From Grade", None)
+                action = g("Action", None)
+                piece = f"- {firm}"
+                if from_grade and to_grade:
+                    piece += f"：{from_grade} → {to_grade}"
+                elif to_grade:
+                    piece += f"：{to_grade}"
+                if action and str(action) != "nan":
+                    piece += f"（{action}）"
+                date_str = str(idx)[:10] if not isinstance(idx, int) else ""
+                if date_str:
+                    piece += f" [{date_str}]"
+                lines.append(piece)
+            if lines:
+                sections.append("## 分析师评级变动（近期）\n" + "\n".join(lines))
+    except Exception:
+        pass
+
+    if not sections:
+        return ""
+    return "\n\n" + "\n\n".join(sections) + "\n"
+
+
 def _get_fundamentals_yfinance(ticker, curr_date, cache):
     """
     从 yfinance 获取基本面数据
@@ -1332,6 +1544,11 @@ def _get_fundamentals_yfinance(ticker, curr_date, cache):
 
 数据获取时间: {curr_date}
 """
+            # 追加增强数据（内部人交易 / 机构持仓 / 分析师评级，借鉴 SEC 13F/Form 4 披露）
+            try:
+                result += _format_yfinance_enrichment(ticker_obj)
+            except Exception as _enrich_err:
+                logger.warning(f"⚠️ [yfinance] 增强数据获取失败（忽略）: {_enrich_err}")
             # 保存到缓存
             cache.save_fundamentals_data(ticker, result, data_source="yfinance")
             logger.info(f"✅ [yfinance] 基本面数据获取成功: {ticker}")

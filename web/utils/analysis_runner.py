@@ -358,6 +358,13 @@ def run_stock_analysis(stock_symbol, analysis_date, analysts, research_depth, ll
             config["backend_url"] = "https://api.openai.com/v1"
             logger.info(f"🤖 [OpenAI] 使用模型: {llm_model}")
             logger.info(f"🤖 [OpenAI] API端点: https://api.openai.com/v1")
+        elif llm_provider == "azure":
+            # Azure OpenAI（自建实例）— 使用 OpenAI 兼容 v1 端点
+            # 端点来自 AZURE_OPENAI_ENDPOINT，模型名为 Azure 部署名
+            azure_endpoint = os.getenv("AZURE_OPENAI_ENDPOINT", "")
+            config["backend_url"] = azure_endpoint
+            logger.info(f"☁️ [Azure] 使用部署: {llm_model}")
+            logger.info(f"☁️ [Azure] API端点: {azure_endpoint or '(未设置 AZURE_OPENAI_ENDPOINT)'}")
         elif llm_provider == "openrouter":
             # OpenRouter使用OpenAI兼容API
             config["backend_url"] = "https://openrouter.ai/api/v1"

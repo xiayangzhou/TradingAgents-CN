@@ -28,6 +28,13 @@ PROVIDER_OPTIONS: List[Dict[str, str]] = [
         # 留空：由 Copilot token 的 proxy-ep 动态推导
         "base_url": "",
     },
+    {
+        "label": "☁️ Azure OpenAI",
+        "key": "azure",
+        # 留空：由 AZURE_OPENAI_ENDPOINT 环境变量推导
+        # 形如 https://<resource>.services.ai.azure.com/openai/v1
+        "base_url": os.getenv("AZURE_OPENAI_ENDPOINT", ""),
+    },
 ]
 
 
@@ -211,7 +218,7 @@ def select_llm_provider() -> tuple[str, str]:
             for item in PROVIDER_OPTIONS
         ],
         default=(PROVIDER_OPTIONS[0]["key"], PROVIDER_OPTIONS[0]["base_url"]),
-        instruction="\n- 使用方向键导航 | Use arrow keys to navigate\n- 按回车键选择 | Press Enter to select\n- 🐙 仅支持 GitHub Copilot",
+        instruction="\n- 使用方向键导航 | Use arrow keys to navigate\n- 按回车键选择 | Press Enter to select\n- 🐙 GitHub Copilot / ☁️ Azure OpenAI",
         style=questionary.Style(
             [
                 ("selected", "fg:green noinherit"),

@@ -106,6 +106,22 @@ def create_news_analyst(llm, toolkit):
         tools = [unified_news_tool]
         logger.info(f"[新闻分析师] 已加载统一新闻工具: get_stock_news_unified")
 
+        # 🔧 原始数据采集：新闻分析师在节点内部直接调用工具（不经过图内 ToolNode），
+        # 因此需要把抓取到的原始新闻文本以 ToolMessage 形式一并返回，供
+        # TradingAgentsGraph._collect_raw_tool_data 采集，从而在前端「原始数据」中显示新闻类别。
+        def _build_news_messages(report_text, raw_news):
+            from langchain_core.messages import AIMessage as _AIMessage, ToolMessage as _ToolMessage
+            import uuid as _uuid
+            msgs = []
+            if raw_news and str(raw_news).strip():
+                msgs.append(_ToolMessage(
+                    content=str(raw_news),
+                    name="get_stock_news_unified",
+                    tool_call_id=f"news_raw_{_uuid.uuid4().hex[:8]}",
+                ))
+            msgs.append(_AIMessage(content=report_text or ""))
+            return msgs
+
         system_message = (
             """您是一位专业的财经新闻分析师，负责分析最新的市场新闻和事件对股票价格的潜在影响。
 
@@ -270,15 +286,12 @@ def create_news_analyst(llm, toolkit):
                         logger.info(f"[新闻分析师] 📄 报告预览 (前300字符): {report[:300]}")
 
                         # 跳转到最终处理
-                        from langchain_core.messages import AIMessage
-                        clean_message = AIMessage(content=report)
-
                         end_time = datetime.now()
                         time_taken = (end_time - start_time).total_seconds()
                         logger.info(f"[新闻分析师] 新闻分析完成（预处理模式），总耗时: {time_taken:.2f}秒")
                         # 🔧 更新工具调用计数器
                         return {
-                            "messages": [clean_message],
+                            "messages": _build_news_messages(report, pre_fetched_news),
                             "news_report": report,
                             "news_tool_call_count": tool_call_count + 1
                         }
@@ -307,6 +320,7 @@ def create_news_analyst(llm, toolkit):
         logger.info(f"[新闻分析师] LLM调用完成，耗时: {llm_time_taken:.2f}秒")
 
         # 使用统一的Google工具调用处理器
+        captured_raw_news = None
         if GoogleToolCallHandler.is_google_model(llm):
             logger.info(f"📊 [新闻分析师] 检测到Google模型，使用统一工具调用处理器")
             
@@ -336,9 +350,16 @@ def create_news_analyst(llm, toolkit):
             logger.info(f"[新闻分析师] LLM调用了 {current_tool_calls} 个工具")
             logger.debug(f"📊 [DEBUG] 累计工具调用次数: {tool_call_count}/{max_tool_calls}")
 
-            if current_tool_calls == 0:
-                logger.warning(f"[新闻分析师] ⚠️ {llm.__class__.__name__} 没有调用任何工具，启动补救机制...")
-                logger.warning(f"[新闻分析师] 📄 LLM原始响应内容 (前500字符): {result.content[:500] if hasattr(result, 'content') else 'No content'}")
+            # LLM 发起工具调用时，其 content 通常为空；此处并不会真正执行 ToolNode，
+            # 因此无论是「未调用工具」还是「调用了工具但正文为空」，都需要主动补救：
+            # 直接获取新闻数据并重新生成报告，避免 news_report 为空。
+            initial_content = result.content if hasattr(result, 'content') else ""
+            if current_tool_calls == 0 or not (initial_content or "").strip():
+                if current_tool_calls == 0:
+                    logger.warning(f"[新闻分析师] ⚠️ {llm.__class__.__name__} 没有调用任何工具，启动补救机制...")
+                else:
+                    logger.warning(f"[新闻分析师] ⚠️ {llm.__class__.__name__} 发起了 {current_tool_calls} 个工具调用但正文为空，启动补救机制...")
+                logger.warning(f"[新闻分析师] 📄 LLM原始响应内容 (前500字符): {initial_content[:500] if initial_content else 'No content'}")
 
                 try:
                     # 强制获取新闻数据
@@ -352,6 +373,7 @@ def create_news_analyst(llm, toolkit):
 
                     if forced_news and len(forced_news.strip()) > 100:
                         logger.info(f"[新闻分析师] ✅ 强制获取新闻成功: {len(forced_news)} 字符")
+                        captured_raw_news = forced_news
 
                         # 基于真实新闻数据重新生成分析
                         forced_prompt = f"""
@@ -390,22 +412,19 @@ def create_news_analyst(llm, toolkit):
                     logger.error(f"[新闻分析师] 📋 异常堆栈: {traceback.format_exc()}")
                     report = result.content if hasattr(result, 'content') else ""
             else:
-                # 有工具调用，直接使用结果
-                report = result.content
+                # LLM 直接返回了正文（未通过工具，或极少数模型在工具调用同时给出正文）
+                report = initial_content
         
         total_time_taken = (datetime.now() - start_time).total_seconds()
         logger.info(f"[新闻分析师] 新闻分析完成，总耗时: {total_time_taken:.2f}秒")
 
-        # 🔧 修复死循环问题：返回清洁的AIMessage，不包含tool_calls
-        # 这确保工作流图能正确判断分析已完成，避免重复调用
-        from langchain_core.messages import AIMessage
-        clean_message = AIMessage(content=report)
-
+        # 🔧 修复死循环问题：返回清洁的AIMessage（不含 tool_calls）确保流程正确结束；
+        # 同时把抓取到的原始新闻以 ToolMessage 形式一并返回，供原始数据采集使用。
         logger.info(f"[新闻分析师] ✅ 返回清洁消息，报告长度: {len(report)} 字符")
 
         # 🔧 更新工具调用计数器
         return {
-            "messages": [clean_message],
+            "messages": _build_news_messages(report, captured_raw_news),
             "news_report": report,
             "news_tool_call_count": tool_call_count + 1
         }

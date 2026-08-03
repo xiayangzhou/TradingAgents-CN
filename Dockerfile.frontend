@@ -27,7 +27,11 @@ COPY assets /app/frontend/public/assets
 COPY docs /app/docs
 
 # 构建生产版本（跳过类型检查以加快构建速度）
-RUN yarn vite build
+# 支持子路径部署：通过构建参数注入 base 路径与 API 基址
+ARG VITE_BUILD_BASE=/
+ARG VITE_API_BASE_URL=
+ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
+RUN yarn vite build --base=${VITE_BUILD_BASE}
 
 # 运行阶段：使用Nginx提供静态文件服务
 FROM nginx:alpine AS runtime

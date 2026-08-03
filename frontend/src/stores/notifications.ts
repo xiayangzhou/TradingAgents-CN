@@ -93,7 +93,8 @@ export const useNotificationStore = defineStore('notifications', () => {
       // 🔥 统一使用当前访问的服务器地址（开发环境通过 Vite 代理，生产环境通过 Nginx 代理）
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
       const host = window.location.host
-      const wsUrl = `${wsProtocol}//${host}/api/ws/notifications?token=${encodeURIComponent(token)}`
+      const basePath = import.meta.env.BASE_URL.replace(/\/$/, '')
+      const wsUrl = `${wsProtocol}//${host}${basePath}/api/ws/notifications?token=${encodeURIComponent(token)}`
 
       console.log('[WS] 连接到:', wsUrl)
 

@@ -53,7 +53,17 @@ class OpenAIClient(BaseLLMClient):
         self.warn_if_unknown_model()
         llm_kwargs = {"model": self.model}
 
-        if self.provider in _PROVIDER_CONFIG:
+        if self.provider == "azure":
+            # Azure AI Foundry exposes an OpenAI-compatible v1 endpoint
+            # (e.g. https://<resource>.services.ai.azure.com/openai/v1).
+            # The Azure deployment name is used as the OpenAI `model`.
+            base_url = self.base_url or os.environ.get("AZURE_OPENAI_ENDPOINT")
+            if base_url:
+                llm_kwargs["base_url"] = base_url
+            api_key = self.kwargs.get("api_key") or os.environ.get("AZURE_OPENAI_API_KEY")
+            if api_key:
+                llm_kwargs["api_key"] = api_key
+        elif self.provider in _PROVIDER_CONFIG:
             default_base_url, api_key_env = _PROVIDER_CONFIG[self.provider]
             llm_kwargs["base_url"] = self.base_url or default_base_url
             if api_key_env:

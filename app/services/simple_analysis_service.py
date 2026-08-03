@@ -21,6 +21,11 @@ init_logging()
 
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.default_config import DEFAULT_CONFIG
+
+# 当分析请求未显式指定模型时（如定期任务、批量分析）使用的默认模型。
+# 单股分析在 UI 中可自行选择模型；其余场景一律默认使用 copilot 的 gpt-5.6-sol。
+DEFAULT_UNSPECIFIED_MODEL = "gpt-5.6-sol"
+
 from app.models.analysis import (
     AnalysisTask, AnalysisStatus, SingleAnalysisRequest, AnalysisParameters
 )
@@ -123,7 +128,12 @@ def get_provider_and_url_by_model_sync(model_name: str) -> dict:
         if doc and "llm_configs" in doc:
             llm_configs = doc["llm_configs"]
 
-            for config_dict in llm_configs:
+            # 优先匹配已启用的配置，避免命中同名但被禁用的重复项
+            matching_configs = [c for c in llm_configs if c.get("model_name") == model_name]
+            enabled_matches = [c for c in matching_configs if c.get("enabled")]
+            ordered_matches = enabled_matches + [c for c in matching_configs if not c.get("enabled")]
+
+            for config_dict in ordered_matches:
                 if config_dict.get("model_name") == model_name:
                     provider = config_dict.get("provider")
                     api_base = config_dict.get("api_base")
@@ -1179,11 +1189,10 @@ class SimpleAnalysisService:
                     logger.info(f"✅ 用户选择的模型验证通过: quick={quick_model}, deep={deep_model}")
 
             else:
-                # 2. 自动推荐模型
-                quick_model, deep_model = capability_service.recommend_models_for_depth(
-                    research_depth
-                )
-                logger.info(f"🤖 自动推荐模型: quick={quick_model}, deep={deep_model}")
+                # 2. 未显式指定模型（定期任务、批量分析等）：默认使用 copilot gpt-5.6-sol
+                quick_model = DEFAULT_UNSPECIFIED_MODEL
+                deep_model = DEFAULT_UNSPECIFIED_MODEL
+                logger.info(f"🤖 未指定模型，使用默认模型: quick={quick_model}, deep={deep_model}")
 
             # 🔧 根据快速模型和深度模型分别查找对应的供应商和 API URL
             quick_provider_info = get_provider_and_url_by_model_sync(quick_model)
@@ -1635,6 +1644,36 @@ class SimpleAnalysisService:
                 except Exception as fallback_error:
                     logger.warning(f"⚠️ 降级提取也失败: {fallback_error}")
 
+            # 🆕 提取原始工具数据（分析师读取的原始信息，用于展示"读到了什么"）
+            raw_data = {}
+            try:
+                if hasattr(state, 'raw_tool_data'):
+                    raw_data = getattr(state, 'raw_tool_data', {}) or {}
+                elif isinstance(state, dict):
+                    raw_data = state.get('raw_tool_data', {}) or {}
+                if raw_data:
+                    total_items = sum(len(v) for v in raw_data.values() if isinstance(v, list))
+                    logger.info(f"📥 [RAW_DATA] 提取到原始工具数据: {list(raw_data.keys())}，共 {total_items} 条")
+            except Exception as raw_err:
+                logger.warning(f"⚠️ 提取raw_tool_data时出错: {raw_err}")
+                raw_data = {}
+
+            # 🆕 提取 token 用量（各 LLM 调用累加的输入/输出/合计 tokens）
+            token_usage = {}
+            try:
+                if hasattr(state, 'token_usage'):
+                    token_usage = getattr(state, 'token_usage', {}) or {}
+                elif isinstance(state, dict):
+                    token_usage = state.get('token_usage', {}) or {}
+                if token_usage:
+                    logger.info(
+                        f"🔢 [TOKEN_USAGE] 提取到 token 用量: "
+                        f"合计 {token_usage.get('total_tokens', 0)}（{token_usage.get('call_count', 0)} 次调用）"
+                    )
+            except Exception as tok_err:
+                logger.warning(f"⚠️ 提取token_usage时出错: {tok_err}")
+                token_usage = {}
+
             # 🔥 格式化decision数据（参考web目录的实现）
             formatted_decision = {}
             try:
@@ -1770,13 +1809,16 @@ class SimpleAnalysisService:
                 "key_points": [],  # 可以从reasoning中提取关键点
                 "detailed_analysis": decision,
                 "execution_time": execution_time,
-                "tokens_used": decision.get("tokens_used", 0) if isinstance(decision, dict) else 0,
+                "tokens_used": token_usage.get("total_tokens", 0) if token_usage else (decision.get("tokens_used", 0) if isinstance(decision, dict) else 0),
+                "token_usage": token_usage,
                 "state": state,
                 # 添加分析师信息
                 "analysts": request.parameters.selected_analysts if request.parameters else [],
                 "research_depth": request.parameters.research_depth if request.parameters else "快速",
                 # 添加提取的报告内容
                 "reports": reports,
+                # 🆕 分析师读取的原始工具数据（市场/基本面/新闻/情绪）
+                "raw_data": raw_data,
                 # 🔥 关键修复：添加格式化后的decision字段！
                 "decision": formatted_decision,
                 # 🔥 添加模型信息字段
@@ -2578,6 +2620,12 @@ class SimpleAnalysisService:
                 # 报告内容
                 "reports": reports,
 
+                # 🆕 分析师读取的原始工具数据（市场/基本面/新闻/情绪）
+                "raw_data": result.get("raw_data") or (
+                    result.get("state", {}).get("raw_tool_data", {})
+                    if isinstance(result.get("state"), dict) else {}
+                ),
+
                 # 🔥 关键修复：添加格式化后的decision字段！
                 "decision": result.get("decision", {}),
 
@@ -2593,6 +2641,10 @@ class SimpleAnalysisService:
                 "key_points": result.get("key_points", []),
                 "execution_time": result.get("execution_time", 0),
                 "tokens_used": result.get("tokens_used", 0),
+                "token_usage": result.get("token_usage") or (
+                    result.get("state", {}).get("token_usage", {})
+                    if isinstance(result.get("state"), dict) else {}
+                ),
 
                 # 🆕 性能指标数据
                 "performance_metrics": result.get("performance_metrics", {})
@@ -2620,6 +2672,7 @@ class SimpleAnalysisService:
                         "detailed_analysis": result.get("detailed_analysis", {}),
                         "execution_time": result.get("execution_time", 0),
                         "tokens_used": result.get("tokens_used", 0),
+                        "token_usage": result.get("token_usage", {}),
                         "reports": reports,  # 包含提取的报告内容
                         # 🔥 关键修复：添加格式化后的decision字段！
                         "decision": result.get("decision", {})

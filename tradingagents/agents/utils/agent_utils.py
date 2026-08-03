@@ -1253,15 +1253,25 @@ class Toolkit:
                     result_data.append(f"## Google新闻\n获取失败: {google_e}")
 
             else:
-                # 美股：使用Finnhub新闻
+                # 美股：优先使用实时新闻（Yahoo/Finnhub 实时聚合），离线 Finnhub 作为兜底
                 logger.info(f"🇺🇸 [统一新闻工具] 处理美股新闻...")
 
+                news_data = None
                 try:
-                    from tradingagents.dataflows.interface import get_finnhub_news
-                    news_data = get_finnhub_news(ticker, start_date_str, curr_date)
-                    result_data.append(f"## 美股新闻\n{news_data}")
+                    from tradingagents.dataflows.realtime_news_utils import get_realtime_stock_news
+                    news_data = get_realtime_stock_news(ticker, curr_date)
                 except Exception as e:
-                    result_data.append(f"## 美股新闻\n获取失败: {e}")
+                    logger.warning(f"⚠️ [统一新闻工具] 实时新闻获取失败: {e}，尝试离线 Finnhub")
+
+                if not news_data or not str(news_data).strip():
+                    try:
+                        from tradingagents.dataflows.interface import get_finnhub_news
+                        # interface.get_finnhub_news(ticker, curr_date, look_back_days:int)
+                        news_data = get_finnhub_news(ticker, curr_date, 7)
+                    except Exception as e:
+                        news_data = f"获取失败: {e}"
+
+                result_data.append(f"## 美股新闻\n{news_data}")
 
             # 组合所有数据
             combined_result = f"""# {ticker} 新闻分析
@@ -1347,16 +1357,32 @@ class Toolkit:
                     result_data.append(f"## 中文市场情绪\n获取失败: {e}")
 
             else:
-                # 美股：使用Reddit情绪分析
+                # 美股：使用实时新闻情绪（Finnhub 公司新闻，实时 API），离线 Reddit 作兜底
                 logger.info(f"🇺🇸 [统一情绪工具] 处理美股情绪...")
 
+                sentiment_text = None
                 try:
-                    from tradingagents.dataflows.interface import get_reddit_sentiment
-
-                    sentiment_data = get_reddit_sentiment(ticker, curr_date)
-                    result_data.append(f"## 美股Reddit情绪\n{sentiment_data}")
+                    from tradingagents.dataflows.interface import get_finnhub_news_sentiment
+                    sentiment_text = get_finnhub_news_sentiment(ticker, curr_date, look_back_days=7)
                 except Exception as e:
-                    result_data.append(f"## 美股Reddit情绪\n获取失败: {e}")
+                    logger.warning(f"⚠️ [统一情绪工具] Finnhub 新闻情绪获取失败: {e}")
+
+                if sentiment_text and str(sentiment_text).strip():
+                    result_data.append(f"## 美股新闻情绪（Finnhub 实时）\n{sentiment_text}")
+                else:
+                    # 兜底：尝试本地 Reddit 离线数据
+                    try:
+                        from tradingagents.dataflows.interface import get_reddit_company_news
+                        reddit_data = get_reddit_company_news(ticker, curr_date, 7, 10)
+                    except Exception:
+                        reddit_data = None
+                    if reddit_data and str(reddit_data).strip():
+                        result_data.append(f"## 美股Reddit情绪\n{reddit_data}")
+                    else:
+                        result_data.append(
+                            "## 美股情绪\n"
+                            "暂无可用的实时情绪数据（Finnhub 新闻情绪不可用，且本地 Reddit 离线数据集为空）。"
+                        )
 
             # 组合所有数据
             combined_result = f"""# {ticker} 情绪分析

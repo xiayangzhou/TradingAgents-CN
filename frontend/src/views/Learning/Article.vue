@@ -198,7 +198,8 @@ function convertLocalLinks(html: string): string {
       const fileName = href.split('/').pop() || ''
       if (fileName) {
         // 如果原始链接在 docs 中指向 paper/，则优先映射到 /paper/
-        const target = href.includes('/paper/') ? `/paper/${fileName}` : `/assets/${fileName}`
+        const base = import.meta.env.BASE_URL
+        const target = href.includes('/paper/') ? `${base}paper/${fileName}` : `${base}assets/${fileName}`
         link.setAttribute('href', target)
         link.setAttribute('target', '_blank')
         link.setAttribute('rel', 'noopener noreferrer')
@@ -216,11 +217,11 @@ function rewriteImageSrc(html: string): string {
 
   const assetMap: Record<string, string> = {
     // 统一映射到前端 public 静态资源目录，避免 Vite 对跨根目录 new URL 的构建警告
-    'assets/schema.png': '/assets/schema.png',
-    'assets/analyst.png': '/assets/analyst.png',
-    'assets/researcher.png': '/assets/researcher.png',
-    'assets/trader.png': '/assets/trader.png',
-    'assets/risk.png': '/assets/risk.png'
+    'assets/schema.png': `${import.meta.env.BASE_URL}assets/schema.png`,
+    'assets/analyst.png': `${import.meta.env.BASE_URL}assets/analyst.png`,
+    'assets/researcher.png': `${import.meta.env.BASE_URL}assets/researcher.png`,
+    'assets/trader.png': `${import.meta.env.BASE_URL}assets/trader.png`,
+    'assets/risk.png': `${import.meta.env.BASE_URL}assets/risk.png`
   }
 
   const imgs = div.querySelectorAll('img')

@@ -6,7 +6,7 @@
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
 
 logger = logging.getLogger(__name__)
@@ -329,7 +329,7 @@ class UnifiedNewsAnalyzer:
                 logger.info(f"[统一新闻工具] 📊 东方财富返回内容长度: {len(result) if result else 0} 字符")
                 logger.info(f"[统一新闻工具] 📋 东方财富返回内容预览 (前500字符): {result[:500] if result else 'None'}")
                 
-                if result and len(result.strip()) > 100:
+                if result and len(result.strip()) > 100 and not self._is_failure_news(result):
                     logger.info(f"[统一新闻工具] ✅ 东方财富新闻获取成功: {len(result)} 字符")
                     return self._format_news_result(result, "东方财富实时新闻", model_info)
                 else:
@@ -344,7 +344,7 @@ class UnifiedNewsAnalyzer:
                 query = f"{stock_code} 股票 新闻 财报 业绩"
                 # 使用LangChain工具的正确调用方式：.invoke()方法和字典参数
                 result = self.toolkit.get_google_news.invoke({"query": query, "curr_date": curr_date})
-                if result and len(result.strip()) > 50:
+                if result and len(result.strip()) > 50 and not self._is_failure_news(result):
                     logger.info(f"[统一新闻工具] ✅ Google新闻获取成功: {len(result)} 字符")
                     return self._format_news_result(result, "Google新闻", model_info)
         except Exception as e:
@@ -356,7 +356,7 @@ class UnifiedNewsAnalyzer:
                 logger.info(f"[统一新闻工具] 尝试OpenAI全球新闻...")
                 # 使用LangChain工具的正确调用方式：.invoke()方法和字典参数
                 result = self.toolkit.get_global_news_openai.invoke({"curr_date": curr_date})
-                if result and len(result.strip()) > 50:
+                if result and len(result.strip()) > 50 and not self._is_failure_news(result):
                     logger.info(f"[统一新闻工具] ✅ OpenAI新闻获取成功: {len(result)} 字符")
                     return self._format_news_result(result, "OpenAI全球新闻", model_info)
         except Exception as e:
@@ -378,7 +378,7 @@ class UnifiedNewsAnalyzer:
                 query = f"{stock_code} 港股 香港股票 新闻"
                 # 使用LangChain工具的正确调用方式：.invoke()方法和字典参数
                 result = self.toolkit.get_google_news.invoke({"query": query, "curr_date": curr_date})
-                if result and len(result.strip()) > 50:
+                if result and len(result.strip()) > 50 and not self._is_failure_news(result):
                     logger.info(f"[统一新闻工具] ✅ Google港股新闻获取成功: {len(result)} 字符")
                     return self._format_news_result(result, "Google港股新闻", model_info)
         except Exception as e:
@@ -390,7 +390,7 @@ class UnifiedNewsAnalyzer:
                 logger.info(f"[统一新闻工具] 尝试OpenAI港股新闻...")
                 # 使用LangChain工具的正确调用方式：.invoke()方法和字典参数
                 result = self.toolkit.get_global_news_openai.invoke({"curr_date": curr_date})
-                if result and len(result.strip()) > 50:
+                if result and len(result.strip()) > 50 and not self._is_failure_news(result):
                     logger.info(f"[统一新闻工具] ✅ OpenAI港股新闻获取成功: {len(result)} 字符")
                     return self._format_news_result(result, "OpenAI港股新闻", model_info)
         except Exception as e:
@@ -402,7 +402,7 @@ class UnifiedNewsAnalyzer:
                 logger.info(f"[统一新闻工具] 尝试实时港股新闻...")
                 # 使用LangChain工具的正确调用方式：.invoke()方法和字典参数
                 result = self.toolkit.get_realtime_stock_news.invoke({"ticker": stock_code, "curr_date": curr_date})
-                if result and len(result.strip()) > 100:
+                if result and len(result.strip()) > 100 and not self._is_failure_news(result):
                     logger.info(f"[统一新闻工具] ✅ 实时港股新闻获取成功: {len(result)} 字符")
                     return self._format_news_result(result, "实时港股新闻", model_info)
         except Exception as e:
@@ -410,6 +410,27 @@ class UnifiedNewsAnalyzer:
         
         return "❌ 无法获取港股新闻数据，所有新闻源均不可用"
     
+    def _is_failure_news(self, content: str) -> bool:
+        """检测新闻内容是否为失败/空提示（而非真实新闻）。"""
+        if not content:
+            return True
+        markers = [
+            "实时新闻获取失败",
+            "所有可用的新闻源都未能获取",
+            "所有新闻源均不可用",
+            "无法获取美股新闻数据",
+            "无法获取港股新闻数据",
+            "无法获取新闻数据",
+            "新闻获取失败",
+            "数据文件不存在",
+        ]
+        if any(m in content for m in markers):
+            return True
+        # 通用模式：形如“无法获取XXX的新闻数据”
+        if "无法获取" in content and "新闻" in content and "数据" in content:
+            return True
+        return False
+
     def _get_us_share_news(self, stock_code: str, max_news: int, model_info: str = "") -> str:
         """获取美股新闻"""
         logger.info(f"[统一新闻工具] 获取美股 {stock_code} 新闻")
@@ -417,38 +438,62 @@ class UnifiedNewsAnalyzer:
         # 获取当前日期
         curr_date = datetime.now().strftime("%Y-%m-%d")
         
-        # 优先级1: OpenAI全球新闻
+        # 优先级1: 实时新闻（Yahoo/Finnhub 实时聚合，支持美股）
+        try:
+            if hasattr(self.toolkit, 'get_realtime_stock_news'):
+                logger.info(f"[统一新闻工具] 尝试实时美股新闻...")
+                result = None
+                for attempt in range(1, 3):
+                    result = self.toolkit.get_realtime_stock_news.invoke({"ticker": stock_code, "curr_date": curr_date})
+                    logger.info(f"[统一新闻工具] 📊 实时美股新闻第{attempt}次返回长度: {len(result) if result else 0} 字符")
+                    if result and len(result.strip()) > 100 and not self._is_failure_news(result):
+                        break
+                    logger.warning(f"[统一新闻工具] ⚠️ 实时美股新闻第{attempt}次失败/为空，{'重试' if attempt < 2 else '放弃'}")
+                if result and len(result.strip()) > 100 and not self._is_failure_news(result):
+                    logger.info(f"[统一新闻工具] ✅ 实时美股新闻获取成功: {len(result)} 字符")
+                    return self._format_news_result(result, "实时美股新闻", model_info)
+                else:
+                    logger.warning(f"[统一新闻工具] ⚠️ 实时美股新闻内容过短、为空或为失败提示，尝试下一个新闻源")
+        except Exception as e:
+            logger.warning(f"[统一新闻工具] 实时美股新闻获取失败: {e}")
+        
+        # 优先级2: OpenAI全球新闻
         try:
             if hasattr(self.toolkit, 'get_global_news_openai'):
                 logger.info(f"[统一新闻工具] 尝试OpenAI美股新闻...")
                 # 使用LangChain工具的正确调用方式：.invoke()方法和字典参数
                 result = self.toolkit.get_global_news_openai.invoke({"curr_date": curr_date})
-                if result and len(result.strip()) > 50:
+                if result and len(result.strip()) > 50 and not self._is_failure_news(result):
                     logger.info(f"[统一新闻工具] ✅ OpenAI美股新闻获取成功: {len(result)} 字符")
                     return self._format_news_result(result, "OpenAI美股新闻", model_info)
         except Exception as e:
             logger.warning(f"[统一新闻工具] OpenAI美股新闻获取失败: {e}")
         
-        # 优先级2: Google新闻（英文搜索）
+        # 优先级3: Google新闻（英文搜索）
         try:
             if hasattr(self.toolkit, 'get_google_news'):
                 logger.info(f"[统一新闻工具] 尝试Google美股新闻...")
                 query = f"{stock_code} stock news earnings financial"
                 # 使用LangChain工具的正确调用方式：.invoke()方法和字典参数
                 result = self.toolkit.get_google_news.invoke({"query": query, "curr_date": curr_date})
-                if result and len(result.strip()) > 50:
+                if result and len(result.strip()) > 50 and not self._is_failure_news(result):
                     logger.info(f"[统一新闻工具] ✅ Google美股新闻获取成功: {len(result)} 字符")
                     return self._format_news_result(result, "Google美股新闻", model_info)
         except Exception as e:
             logger.warning(f"[统一新闻工具] Google美股新闻获取失败: {e}")
         
-        # 优先级3: FinnHub新闻（如果可用）
+        # 优先级4: FinnHub新闻（离线缓存，如果可用）
         try:
             if hasattr(self.toolkit, 'get_finnhub_news'):
                 logger.info(f"[统一新闻工具] 尝试FinnHub美股新闻...")
-                # 使用LangChain工具的正确调用方式：.invoke()方法和字典参数
-                result = self.toolkit.get_finnhub_news.invoke({"symbol": stock_code, "max_results": min(max_news, 50)})
-                if result and len(result.strip()) > 50:
+                start_date = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+                # get_finnhub_news 签名为 (ticker, start_date, end_date)
+                result = self.toolkit.get_finnhub_news.invoke({
+                    "ticker": stock_code,
+                    "start_date": start_date,
+                    "end_date": curr_date,
+                })
+                if result and len(result.strip()) > 50 and not self._is_failure_news(result):
                     logger.info(f"[统一新闻工具] ✅ FinnHub美股新闻获取成功: {len(result)} 字符")
                     return self._format_news_result(result, "FinnHub美股新闻", model_info)
         except Exception as e:

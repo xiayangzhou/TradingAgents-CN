@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import type { RouteLocationNormalized } from 'vue-router'
 import { useStorage } from '@vueuse/core'
+import { apiUrl } from '@/utils/apiBase'
 
 export interface AppState {
   // 应用基础状态
@@ -204,7 +205,7 @@ export const useAppStore = defineStore('app', {
         const controller = new AbortController()
         const timeoutId = setTimeout(() => controller.abort(), 3000) // 3秒超时
 
-        const response = await fetch('/api/health', {
+        const response = await fetch(apiUrl('/api/health'), {
           method: 'GET',
           signal: controller.signal
         })
@@ -232,7 +233,7 @@ export const useAppStore = defineStore('app', {
         const controller = new AbortController()
         const timeoutId = setTimeout(() => controller.abort(), 3000) // 3秒超时
 
-        const response = await fetch('/api/health', {
+        const response = await fetch(apiUrl('/api/health'), {
           signal: controller.signal
         })
 

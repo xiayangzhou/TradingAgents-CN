@@ -302,6 +302,7 @@
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { apiUrl } from '@/utils/apiBase'
 import {
   TrendCharts,
   Search,
@@ -396,7 +397,7 @@ const viewAnalysis = (analysis: AnalysisTask) => {
 const downloadReport = async (analysis: AnalysisTask) => {
   try {
     const reportId = analysis.task_id
-    const res = await fetch(`/api/reports/${reportId}/download?format=markdown`, {
+    const res = await fetch(apiUrl(`/api/reports/${reportId}/download?format=markdown`), {
       headers: {
         'Authorization': `Bearer ${authStore.token}`
       }

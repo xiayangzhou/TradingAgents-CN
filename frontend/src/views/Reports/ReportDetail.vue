@@ -33,6 +33,12 @@
                   <el-tag type="info" style="cursor: help;">{{ report.model_info }}</el-tag>
                 </el-tooltip>
               </span>
+              <span v-if="totalTokens > 0" class="meta-item">
+                <el-icon><Coin /></el-icon>
+                <el-tooltip :content="tokenTooltip" placement="top">
+                  <el-tag type="warning" style="cursor: help;">Tokens: {{ formatTokens(totalTokens) }}</el-tag>
+                </el-tooltip>
+              </span>
             </div>
           </div>
           
@@ -239,6 +245,48 @@
               </div>
             </div>
           </el-tab-pane>
+
+          <!-- 🆕 原始数据：分析师读取到的工具原始返回内容 -->
+          <el-tab-pane
+            v-if="hasRawData"
+            label="原始数据"
+            name="__raw_data__"
+          >
+            <div class="raw-data-tab">
+              <el-alert
+                type="info"
+                :closable="false"
+                show-icon
+                title="以下是各分析师在推理前，通过数据工具实际读取到的原始信息（行情、财务、新闻、情绪等）。分析结论即基于这些数据得出。"
+                style="margin-bottom: 16px;"
+              />
+              <el-collapse>
+                <el-collapse-item
+                  v-for="group in rawDataGroups"
+                  :key="group.key"
+                  :name="group.key"
+                >
+                  <template #title>
+                    <span class="raw-group-title">
+                      <el-icon><DataAnalysis /></el-icon>
+                      {{ group.label }}
+                      <el-tag size="small" type="info" style="margin-left: 8px;">{{ group.items.length }} 项</el-tag>
+                    </span>
+                  </template>
+                  <div
+                    v-for="(item, idx) in group.items"
+                    :key="idx"
+                    class="raw-data-item"
+                  >
+                    <div v-if="item.tool" class="raw-data-tool">
+                      <el-tag size="small" effect="plain">工具：{{ item.tool }}</el-tag>
+                    </div>
+                    <pre class="raw-data-content">{{ item.content }}</pre>
+                  </div>
+                </el-collapse-item>
+              </el-collapse>
+            </div>
+          </el-tab-pane>
         </el-tabs>
       </el-card>
     </div>
@@ -282,12 +330,14 @@ import {
   List,
   Check,
   Cpu,
+  Coin,
   QuestionFilled,
   ArrowDown
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { marked } from 'marked'
 import { getMarketByStockCode } from '@/utils/market'
+import { apiUrl } from '@/utils/apiBase'
 import type { CurrencyAmount } from '@/api/paper'
 
 type ReportModuleContent = string | Record<string, unknown>
@@ -308,6 +358,15 @@ type ReportDetailData = {
   key_points?: string[]
   summary?: string
   reports: Record<string, ReportModuleContent>
+  raw_data?: Record<string, Array<{ tool?: string; content?: string }>>
+  tokens_used?: number
+  token_usage?: {
+    input_tokens?: number
+    output_tokens?: number
+    total_tokens?: number
+    call_count?: number
+    by_node?: Record<string, { input_tokens?: number; output_tokens?: number; total_tokens?: number; call_count?: number }>
+  }
 }
 
 // 路由和认证
@@ -325,6 +384,48 @@ const activeModule = ref('')
 const llmConfigs = ref<LLMConfig[]>([]) // 存储所有模型配置
 const reportModuleKeys = computed<string[]>(() => report.value ? Object.keys(report.value.reports || {}) : [])
 
+// 🆕 原始数据（分析师读取的工具返回内容）
+const rawDataSourceLabels: Record<string, string> = {
+  market: '市场数据',
+  fundamentals: '基本面数据',
+  news: '新闻数据',
+  social: '情绪数据'
+}
+const rawDataGroups = computed<Array<{ key: string; label: string; items: Array<{ tool?: string; content?: string }> }>>(() => {
+  const raw = report.value?.raw_data || {}
+  return Object.keys(raw)
+    .map((key) => ({
+      key,
+      label: rawDataSourceLabels[key] || key,
+      items: Array.isArray(raw[key]) ? raw[key] : []
+    }))
+    .filter((group) => group.items.length > 0)
+})
+const hasRawData = computed<boolean>(() => rawDataGroups.value.length > 0)
+
+// 🔢 Token 用量
+const totalTokens = computed<number>(() => {
+  const tu = report.value?.token_usage
+  if (tu && typeof tu.total_tokens === 'number' && tu.total_tokens > 0) return tu.total_tokens
+  return report.value?.tokens_used || 0
+})
+const formatTokens = (n: number): string => {
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(n)
+}
+const tokenTooltip = computed<string>(() => {
+  const tu = report.value?.token_usage || {}
+  const input = tu.input_tokens || 0
+  const output = tu.output_tokens || 0
+  const total = totalTokens.value
+  const calls = tu.call_count || 0
+  const parts: string[] = []
+  if (input || output) parts.push(`输入 ${input.toLocaleString()} / 输出 ${output.toLocaleString()}`)
+  parts.push(`合计 ${total.toLocaleString()} tokens`)
+  if (calls) parts.push(`${calls} 次模型调用`)
+  return parts.join('，')
+})
+
 // 获取模型配置列表
 const fetchLLMConfigs = async () => {
   try {
@@ -341,7 +442,7 @@ const fetchReportDetail = async () => {
   try {
     const reportId = route.params.id as string
 
-    const response = await fetch(`/api/reports/${reportId}/detail`, {
+    const response = await fetch(apiUrl(`/api/reports/${reportId}/detail`), {
       headers: {
         'Authorization': `Bearer ${authStore.token}`,
         'Content-Type': 'application/json'
@@ -387,7 +488,7 @@ const downloadReport = async (format: string = 'markdown') => {
       duration: 0
     })
 
-    const response = await fetch(`/api/reports/${currentReport.id}/download?format=${format}`, {
+    const response = await fetch(apiUrl(`/api/reports/${currentReport.id}/download?format=${format}`), {
       headers: {
         'Authorization': `Bearer ${authStore.token}`
       }
@@ -1270,6 +1371,35 @@ watch(
           overflow-x: auto;
           font-size: 14px;
           line-height: 1.4;
+        }
+      }
+    }
+
+    .raw-data-tab {
+      .raw-group-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 600;
+      }
+
+      .raw-data-item {
+        margin-bottom: 16px;
+
+        .raw-data-tool {
+          margin-bottom: 6px;
+        }
+
+        .raw-data-content {
+          background: var(--el-fill-color-light);
+          padding: 12px 16px;
+          border-radius: 8px;
+          overflow-x: auto;
+          white-space: pre-wrap;
+          word-break: break-word;
+          font-size: 13px;
+          line-height: 1.5;
+          margin: 0;
         }
       }
     }

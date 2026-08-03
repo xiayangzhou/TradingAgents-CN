@@ -78,7 +78,7 @@ def exchange_github_token(
     *,
     timeout: float = 30.0,
     http_client: Optional[httpx.Client] = None,
-    max_retries: int = 3,
+    max_retries: int = 4,
 ) -> dict:
     """Exchange a GitHub source token for a short-lived Copilot token.
 
@@ -86,8 +86,10 @@ def exchange_github_token(
     ``api_base_url``. Raises :class:`TokenExchangeError` on failure. The raw
     token is never included in raised error messages.
 
-    The exchange endpoint intermittently returns 5xx (e.g. 502); those are
-    retried with a short exponential backoff.
+    The exchange endpoint intermittently returns 5xx (e.g. 502) and also
+    transient 401/403/429 for otherwise-valid source tokens (e.g. brief
+    secondary rate limiting); those are retried with a short exponential
+    backoff so a single hiccup doesn't abort a whole analysis.
     """
     headers = build_token_exchange_headers()
     headers["Authorization"] = f"token {source_token}"
@@ -106,8 +108,12 @@ def exchange_github_token(
                 time.sleep(0.5 * (2 ** attempt))
                 continue
 
-            # Retry transient upstream errors; auth/client errors are final.
-            if response.status_code >= 500 and attempt + 1 < max_retries:
+            # Retry transient upstream errors. The token endpoint returns 5xx
+            # occasionally, and also intermittently rejects otherwise-valid
+            # source tokens with 401/403/429 (brief secondary rate limiting);
+            # retry all of those so one hiccup doesn't fail the whole analysis.
+            transient = response.status_code in (401, 403, 429) or response.status_code >= 500
+            if transient and attempt + 1 < max_retries:
                 time.sleep(0.5 * (2 ** attempt))
                 continue
             break

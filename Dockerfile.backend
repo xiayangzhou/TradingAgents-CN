@@ -60,13 +60,14 @@ COPY pyproject.toml README.md ./
 
 # 安装Python依赖
 # 优化说明：
-# 1. 使用清华镜像加速下载
+# 1. pip 源可通过 PIP_INDEX_URL 构建参数覆盖（默认使用官方 PyPI，海外网络更快）
 # 2. 优先使用预编译的二进制wheel包（--prefer-binary）
 # 3. 避免从源码编译，大幅提升ARM架构构建速度
 # 4. 安装 PDF 导出工具: pdfkit
-RUN pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple && \
-    pip install --prefer-binary . -i https://pypi.tuna.tsinghua.edu.cn/simple && \
-    pip install --prefer-binary pdfkit -i https://pypi.tuna.tsinghua.edu.cn/simple
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --upgrade pip -i ${PIP_INDEX_URL} && \
+    pip install --prefer-binary . -i ${PIP_INDEX_URL} && \
+    pip install --prefer-binary pdfkit -i ${PIP_INDEX_URL}
 
 # 复制后端代码和必需模块
 COPY app ./app

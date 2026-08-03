@@ -492,6 +492,12 @@
                       <el-icon><Cpu /></el-icon>
                       {{ analysisResults.model_info }}
                     </el-tag>
+                    <el-tooltip v-if="resultTotalTokens > 0" :content="resultTokenTooltip" placement="top">
+                      <el-tag type="warning" style="cursor: help;">
+                        <el-icon><Coin /></el-icon>
+                        Tokens: {{ formatTokens(resultTotalTokens) }}
+                      </el-tag>
+                    </el-tooltip>
                   </div>
                 </div>
               </template>
@@ -632,6 +638,41 @@
                           </div>
                         </div>
                       </el-tab-pane>
+
+                      <!-- 🆕 原始数据标签页：展示分析师读取到的原始工具返回 -->
+                      <el-tab-pane
+                        v-if="hasRawData"
+                        name="__raw_data__"
+                        label="原始数据"
+                        class="report-tab-pane"
+                      >
+                        <div class="report-header">
+                          <div class="report-title">
+                            <span class="report-icon">🗂️</span>
+                            <span class="report-name">原始数据</span>
+                          </div>
+                          <div class="report-description">分析师读取到的原始工具返回内容（未经模型推理），用于核对信息来源。</div>
+                        </div>
+                        <div class="report-content-wrapper raw-data-tab">
+                          <el-collapse>
+                            <el-collapse-item
+                              v-for="group in rawDataGroups"
+                              :key="group.key"
+                              :name="group.key"
+                              :title="`${group.label}（${group.items.length} 条）`"
+                            >
+                              <div
+                                v-for="(item, idx) in group.items"
+                                :key="idx"
+                                class="raw-data-item"
+                              >
+                                <div v-if="item.tool" class="raw-data-tool">工具：{{ item.tool }}</div>
+                                <pre class="raw-data-content">{{ item.content }}</pre>
+                              </div>
+                            </el-collapse-item>
+                          </el-collapse>
+                        </div>
+                      </el-tab-pane>
                     </el-tabs>
                   </div>
                 </div>
@@ -702,6 +743,7 @@ import {
   CreditCard,
   WarningFilled,
   Cpu,
+  Coin,
   QuestionFilled,
   ArrowDown,
 } from '@element-plus/icons-vue'
@@ -717,6 +759,7 @@ import { marked } from 'marked'
 import { recommendModels } from '@/api/modelCapabilities'
 import { validateStockCode, getStockCodeFormatHelp } from '@/utils/stockValidator'
 import { normalizeMarketForAnalysis, getMarketByStockCode } from '@/utils/market'
+import { apiUrl } from '@/utils/apiBase'
 
 // 配置marked选项
 marked.setOptions({
@@ -753,6 +796,47 @@ const analysisStatus = ref('idle') // 'idle', 'running', 'completed', 'failed'
 const showResults = ref(false)
 const analysisResults = ref<any>(null)
 const activeReportTab = ref('') // 当前激活的报告标签页
+
+// 🔢 Token 用量展示
+const resultTotalTokens = computed<number>(() => {
+  const tu = analysisResults.value?.token_usage
+  if (tu && typeof tu.total_tokens === 'number' && tu.total_tokens > 0) return tu.total_tokens
+  return analysisResults.value?.tokens_used || 0
+})
+const formatTokens = (n: number): string => {
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(n)
+}
+const resultTokenTooltip = computed<string>(() => {
+  const tu = analysisResults.value?.token_usage || {}
+  const total = resultTotalTokens.value
+  const parts: string[] = []
+  if (tu.input_tokens || tu.output_tokens) {
+    parts.push(`输入 ${(tu.input_tokens || 0).toLocaleString()} / 输出 ${(tu.output_tokens || 0).toLocaleString()}`)
+  }
+  parts.push(`合计 ${total.toLocaleString()} tokens`)
+  if (tu.call_count) parts.push(`${tu.call_count} 次模型调用`)
+  return parts.join('，')
+})
+
+// 🗂️ 原始数据展示
+const rawDataSourceLabels: Record<string, string> = {
+  market: '市场数据',
+  fundamentals: '基本面数据',
+  news: '新闻数据',
+  social: '情绪数据'
+}
+const rawDataGroups = computed<Array<{ key: string; label: string; items: Array<{ tool?: string; content?: string }> }>>(() => {
+  const raw = analysisResults.value?.raw_data || {}
+  return Object.keys(raw)
+    .map((key) => ({
+      key,
+      label: rawDataSourceLabels[key] || key,
+      items: Array.isArray(raw[key]) ? raw[key] : []
+    }))
+    .filter((group) => group.items.length > 0)
+})
+const hasRawData = computed<boolean>(() => rawDataGroups.value.length > 0)
 const progressInfo = ref({
   progress: 0,
   currentStep: '',
@@ -1056,7 +1140,7 @@ const startPollingTaskStatus = () => {
         console.log('🎉 分析完成，正在获取完整结果...')
 
         try {
-          const resultResponse = await fetch(`/api/analysis/tasks/${currentTaskId.value}/result`, {
+          const resultResponse = await fetch(apiUrl(`/api/analysis/tasks/${currentTaskId.value}/result`), {
             headers: {
               'Authorization': `Bearer ${authStore.token}`,
               'Content-Type': 'application/json'
@@ -1413,7 +1497,7 @@ const downloadReport = async (format: string = 'markdown') => {
     })
 
     const reportId = (analysisResults.value?.id as any) || currentTaskId.value
-    const res = await fetch(`/api/reports/${reportId}/download?format=${format}`, {
+    const res = await fetch(apiUrl(`/api/reports/${reportId}/download?format=${format}`), {
       headers: {
         'Authorization': `Bearer ${authStore.token}`
       }
@@ -3111,6 +3195,32 @@ onMounted(async () => {
   justify-content: space-between;
   align-items: flex-start;
   margin-bottom: 16px;
+}
+
+.raw-data-tab .raw-data-item {
+  margin-bottom: 16px;
+}
+
+.raw-data-tab .raw-data-tool {
+  font-weight: 600;
+  color: #6b7280;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.raw-data-tab .raw-data-content {
+  background: #f8f9fa;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 480px;
+  overflow: auto;
+  margin: 0;
 }
 
 .decision-action {

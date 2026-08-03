@@ -2413,6 +2413,12 @@ class USDataSourceManager:
                 result.append(code_name)
                 logger.debug(f"🔄 数据源名称映射: '{db_name}' → '{code_name}'")
 
+            # 🔥 数据库未配置美股数据源分组时（集合缺失/未初始化），回退到默认全部启用，
+            # 否则会导致美股基本面因“所有数据源都不可用”而失败。
+            if not result:
+                logger.info("ℹ️ 数据库未配置美股数据源分组，回退到默认启用: yfinance, alpha_vantage, finnhub")
+                return ['yfinance', 'alpha_vantage', 'finnhub']
+
             return result
         except Exception as e:
             logger.warning(f"⚠️ 从数据库读取启用的数据源失败: {e}")

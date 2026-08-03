@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 
 _ALIASES = {
     "dashscope": "qwen",
@@ -17,6 +19,8 @@ _ALIASES = {
     "qianfan": "qianfan",
     "custom_openai": "custom_openai",
     "siliconflow": "siliconflow",
+    "azure": "azure",
+    "azure_openai": "azure",
     "github_copilot": "github_copilot",
     "github": "github_copilot",
     "copilot": "github_copilot",
@@ -58,6 +62,7 @@ def env_key_for_provider(provider: str) -> str:
         "siliconflow": "SILICONFLOW_API_KEY",
         "qianfan": "QIANFAN_API_KEY",
         "glm": "ZHIPU_API_KEY",
+        "azure": "AZURE_OPENAI_API_KEY",
         "github_copilot": "GITHUB_COPILOT_API_KEY",
     }
     return env_key_map.get(key, "")
@@ -77,6 +82,7 @@ def default_backend_url(provider: str) -> str:
         "qianfan": "https://qianfan.baidubce.com/v2",
         "siliconflow": "https://api.siliconflow.cn/v1",
         "glm": "https://open.bigmodel.cn/api/paas/v4/",
+        "azure": os.environ.get("AZURE_OPENAI_ENDPOINT", ""),
         "github_copilot": "https://api.individual.githubcopilot.com",
     }
     return default_urls.get(key, "https://dashscope.aliyuncs.com/compatible-mode/v1")

@@ -69,6 +69,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from app.services.quotes_ingestion_service import QuotesIngestionService
 from app.routers import paper as paper_router
+from app.routers import ai_trading as ai_trading_router
 
 
 def get_version() -> str:
@@ -569,6 +570,24 @@ async def lifespan(app: FastAPI):
         else:
             logger.info(f"📰 新闻数据同步已配置（仅自选股）: {settings.NEWS_SYNC_CRON}")
 
+        # ==================== AI 模拟交易追踪：每日 UTC 01:00 ====================
+        try:
+            import pytz
+            from app.services.ai_trading_service import get_ai_trading_service
+            ai_trading_svc = get_ai_trading_service()
+            scheduler.add_job(
+                ai_trading_svc.run_daily_cycle,
+                CronTrigger(hour=1, minute=0, timezone=pytz.utc),
+                id="ai_trading_daily_cycle",
+                name="AI模拟交易追踪（每日分析+下单+结算）",
+                misfire_grace_time=3600,
+                coalesce=True,
+                max_instances=1,
+            )
+            logger.info("🤖 AI模拟交易追踪已配置：每日 01:00 UTC")
+        except Exception as e:
+            logger.error(f"❌ AI模拟交易追踪调度配置失败: {e}", exc_info=True)
+
         scheduler.start()
 
         # 设置调度器实例到服务中，以便API可以管理任务
@@ -719,6 +738,7 @@ app.include_router(sse.router, prefix="/api/stream", tags=["streaming"])
 app.include_router(sync_router.router)
 app.include_router(multi_source_sync.router)
 app.include_router(paper_router.router, prefix="/api", tags=["paper"])
+app.include_router(ai_trading_router.router, prefix="/api", tags=["ai-trading"])
 app.include_router(tushare_init.router, prefix="/api", tags=["tushare-init"])
 app.include_router(akshare_init.router, prefix="/api", tags=["akshare-init"])
 app.include_router(baostock_init.router, prefix="/api", tags=["baostock-init"])

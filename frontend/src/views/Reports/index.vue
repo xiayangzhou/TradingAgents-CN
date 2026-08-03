@@ -119,6 +119,17 @@
           </template>
         </el-table-column>
 
+        <el-table-column prop="tokens_used" label="Token用量" width="120" align="right">
+          <template #default="{ row }">
+            <el-tooltip v-if="rowTotalTokens(row) > 0" :content="tokenTooltip(row)" placement="top">
+              <el-tag type="warning" size="small" style="cursor: help;">
+                {{ formatTokens(rowTotalTokens(row)) }}
+              </el-tag>
+            </el-tooltip>
+            <span v-else class="text-gray">-</span>
+          </template>
+        </el-table-column>
+
         <el-table-column prop="created_at" label="创建时间" width="180">
           <template #default="{ row }">
             {{ formatTime(row.created_at) }}
@@ -195,6 +206,7 @@ import {
   ArrowDown
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
+import { apiUrl } from '@/utils/apiBase'
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 
@@ -209,6 +221,13 @@ type ReportListItem = {
   model_info?: string
   created_at: string
   analysis_date?: string
+  tokens_used?: number
+  token_usage?: {
+    input_tokens?: number
+    output_tokens?: number
+    total_tokens?: number
+    call_count?: number
+  }
 }
 
 // 使用路由和认证store
@@ -226,6 +245,28 @@ const pageSize = ref(20)
 const totalReports = ref(0)
 
 const reports = ref<ReportListItem[]>([])
+
+// 🔢 Token 用量展示辅助
+const rowTotalTokens = (row: ReportListItem): number => {
+  const t = row.token_usage?.total_tokens
+  if (typeof t === 'number' && t > 0) return t
+  return row.tokens_used || 0
+}
+const formatTokens = (n: number): string => {
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(n)
+}
+const tokenTooltip = (row: ReportListItem): string => {
+  const tu = row.token_usage || {}
+  const total = rowTotalTokens(row)
+  const parts: string[] = []
+  if (tu.input_tokens || tu.output_tokens) {
+    parts.push(`输入 ${(tu.input_tokens || 0).toLocaleString()} / 输出 ${(tu.output_tokens || 0).toLocaleString()}`)
+  }
+  parts.push(`合计 ${total.toLocaleString()} tokens`)
+  if (tu.call_count) parts.push(`${tu.call_count} 次模型调用`)
+  return parts.join('，')
+}
 
 // 计算属性
 const filteredReports = computed(() => {
@@ -253,7 +294,7 @@ const fetchReports = async () => {
       params.append('end_date', dateRange.value[1])
     }
 
-    const response = await fetch(`/api/reports/list?${params}`, {
+    const response = await fetch(apiUrl(`/api/reports/list?${params}`), {
       headers: {
         'Authorization': `Bearer ${authStore.token}`,
         'Content-Type': 'application/json'
@@ -314,7 +355,7 @@ const downloadReport = async (report: ReportListItem, format: string = 'markdown
       duration: 0
     })
 
-    const response = await fetch(`/api/reports/${report.id}/download?format=${format}`, {
+    const response = await fetch(apiUrl(`/api/reports/${report.id}/download?format=${format}`), {
       headers: {
         'Authorization': `Bearer ${authStore.token}`
       }
@@ -393,7 +434,7 @@ const deleteReport = async (report: ReportListItem) => {
     )
 
     // 调用删除API
-    const response = await fetch(`/api/reports/${report.id}`, {
+    const response = await fetch(apiUrl(`/api/reports/${report.id}`), {
       method: 'DELETE',
       headers: {
         'Authorization': `Bearer ${authStore.token}`,

@@ -73,9 +73,37 @@ def create_llm_by_provider(provider: str, model: str, backend_url: str, temperat
         )
         return client.get_llm()
 
-    # 本项目仅支持 GitHub Copilot 作为 LLM 提供商，其他 provider 已移除。
+    if normalized_provider in {
+        "azure",
+        "openai",
+        "deepseek",
+        "qwen",
+        "glm",
+        "qianfan",
+        "openrouter",
+        "aihubmix",
+        "ollama",
+        "custom_openai",
+    }:
+        # OpenAI 兼容提供商（含 Azure AI Foundry v1 端点）。
+        # Azure: backend_url 为 https://<resource>.services.ai.azure.com/openai/v1，
+        #        model 为 Azure 部署名，api_key 为 AZURE_OPENAI_API_KEY。
+        client = create_llm_client(
+            provider=normalized_provider,
+            model=model,
+            base_url=backend_url or None,
+            api_key=api_key,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            **extra_kwargs,
+        )
+        return client.get_llm()
+
+    # 本项目仅支持 GitHub Copilot 及 OpenAI 兼容提供商。
     raise ValueError(
-        f"不支持的 LLM 提供商 '{provider}'。本项目仅支持 GitHub Copilot（github_copilot）。"
+        f"不支持的 LLM 提供商 '{provider}'。支持 GitHub Copilot（github_copilot）"
+        f"以及 OpenAI 兼容提供商（含 Azure）。"
     )
 
 
@@ -240,13 +268,17 @@ class TradingAgentsGraph:
             )
             logger.info("✅ [GitHub Copilot] 已通过 llm_clients 初始化成功并应用用户配置的模型参数")
 
-        elif normalized_provider in {"openai", "siliconflow", "openrouter", "aihubmix", "ollama"}:
+        elif normalized_provider in {"openai", "azure", "siliconflow", "openrouter", "aihubmix", "ollama"}:
             provider = normalized_provider
             logger.info(f"🔧 [{provider}-快速模型] max_tokens={quick_max_tokens}, temperature={quick_temperature}, timeout={quick_timeout}s")
             logger.info(f"🔧 [{provider}-深度模型] max_tokens={deep_max_tokens}, temperature={deep_temperature}, timeout={deep_timeout}s")
 
-            api_key = None
-            if provider == "siliconflow":
+            api_key = self.config.get("quick_api_key") or self.config.get("deep_api_key")
+            if provider == "azure":
+                api_key = api_key or os.getenv('AZURE_OPENAI_API_KEY')
+                if not api_key:
+                    raise ValueError("使用 Azure 需要设置 AZURE_OPENAI_API_KEY 环境变量")
+            elif provider == "siliconflow":
                 api_key = os.getenv('SILICONFLOW_API_KEY')
                 if not api_key:
                     raise ValueError("使用SiliconFlow需要设置SILICONFLOW_API_KEY环境变量")
@@ -617,6 +649,156 @@ class TradingAgentsGraph:
             ),
         }
 
+    @staticmethod
+    def _collect_raw_tool_data(chunk: Dict[str, Any], raw_tool_data: Dict[str, list]) -> None:
+        """从 LangGraph 流式 chunk 中提取分析师工具调用的原始返回数据。
+
+        工具原始输出以 ``ToolMessage`` 的形式出现在节点状态更新的 ``messages`` 中。
+        两种情况都需覆盖：
+          1. 图内 ToolNode（节点名 ``tools_market`` / ``tools_fundamentals`` 等）；
+          2. 分析师节点内部直接执行工具（节点名如 ``Market Analyst``），此时
+             ToolMessage 随分析师节点一并返回。
+        这些消息随后会被 "Msg Clear" 节点清空，因此必须在流式过程中即时捕获。
+
+        Args:
+            chunk: 单个流式 chunk，updates 模式为 ``{node_name: state_update}``。
+            raw_tool_data: 累加器，按分析师类型分组收集原始工具数据。
+        """
+        try:
+            if not isinstance(chunk, dict):
+                return
+
+            def analyst_of(node_name: str) -> Optional[str]:
+                name = (node_name or "").lower()
+                if "market" in name:
+                    return "market"
+                if "fundamental" in name:
+                    return "fundamentals"
+                if "news" in name:
+                    return "news"
+                if "social" in name or "sentiment" in name:
+                    return "social"
+                return None
+
+            for node_name, node_update in chunk.items():
+                if not isinstance(node_name, str) or node_name.startswith("__"):
+                    continue
+                analyst = analyst_of(node_name)
+                if analyst is None:
+                    continue
+
+                # node_update 可能是 dict（updates 模式）或 list（Send API），统一取 messages
+                candidates = []
+                if isinstance(node_update, dict):
+                    candidates = node_update.get("messages", []) or []
+                elif isinstance(node_update, (list, tuple)):
+                    for item in node_update:
+                        if isinstance(item, dict):
+                            candidates.extend(item.get("messages", []) or [])
+
+                for msg in candidates:
+                    # 仅采集工具返回消息（ToolMessage）
+                    msg_type = getattr(msg, "type", None) or type(msg).__name__
+                    is_tool_msg = (
+                        msg_type in ("tool", "ToolMessage")
+                        or getattr(msg, "tool_call_id", None) is not None
+                    )
+                    if not is_tool_msg:
+                        continue
+
+                    content = getattr(msg, "content", None)
+                    if content is None and isinstance(msg, dict):
+                        content = msg.get("content")
+                    if not content:
+                        continue
+                    tool_name = getattr(msg, "name", None)
+                    if tool_name is None and isinstance(msg, dict):
+                        tool_name = msg.get("name")
+
+                    content_str = content if isinstance(content, str) else str(content)
+                    bucket = raw_tool_data.setdefault(analyst, [])
+                    # 去重：同一分析师内避免重复采集完全相同的内容
+                    if any(existing.get("content") == content_str for existing in bucket):
+                        continue
+                    bucket.append({
+                        "tool": tool_name or "",
+                        "content": content_str,
+                    })
+        except Exception as exc:  # 捕获数据不应影响主流程
+            logger.warning(f"⚠️ [原始数据] 采集工具输出失败: {exc}")
+
+    @staticmethod
+    def _collect_token_usage(chunk: Dict[str, Any], token_usage: Dict[str, Any]) -> None:
+        """从 LangGraph 流式 chunk 中累加各 LLM 调用返回的 token 用量。
+
+        LangChain 的 ``AIMessage`` 会携带 ``usage_metadata``（``input_tokens`` /
+        ``output_tokens`` / ``total_tokens``），copilot 与 azure 两个 provider 均返回该字段。
+        分析师、研究员、交易员、风控等各节点内部调用 ``llm.invoke()`` 后，其 AIMessage
+        会出现在节点状态更新的 ``messages`` 中；这些消息随后会被 "Msg Clear" 节点清空，
+        因此必须在流式过程中即时累加，并按消息 id 去重避免重复计数。
+
+        Args:
+            chunk: 单个流式 chunk，updates 模式为 ``{node_name: state_update}``。
+            token_usage: 累加器，含 input/output/total 计数、按节点分组、以及已见消息 id 集合。
+        """
+        try:
+            if not isinstance(chunk, dict):
+                return
+
+            seen = token_usage.setdefault("_seen_ids", set())
+            by_node = token_usage.setdefault("by_node", {})
+
+            for node_name, node_update in chunk.items():
+                if not isinstance(node_name, str) or node_name.startswith("__"):
+                    continue
+
+                candidates = []
+                if isinstance(node_update, dict):
+                    candidates = node_update.get("messages", []) or []
+                elif isinstance(node_update, (list, tuple)):
+                    for item in node_update:
+                        if isinstance(item, dict):
+                            candidates.extend(item.get("messages", []) or [])
+
+                for msg in candidates:
+                    usage = getattr(msg, "usage_metadata", None)
+                    if not usage and isinstance(msg, dict):
+                        usage = msg.get("usage_metadata")
+                    if not isinstance(usage, dict):
+                        continue
+
+                    msg_id = getattr(msg, "id", None)
+                    if msg_id is None and isinstance(msg, dict):
+                        msg_id = msg.get("id")
+                    dedup_key = msg_id or (
+                        node_name,
+                        usage.get("input_tokens"),
+                        usage.get("output_tokens"),
+                        id(msg),
+                    )
+                    if dedup_key in seen:
+                        continue
+                    seen.add(dedup_key)
+
+                    inp = int(usage.get("input_tokens") or 0)
+                    out = int(usage.get("output_tokens") or 0)
+                    tot = int(usage.get("total_tokens") or (inp + out))
+                    token_usage["input_tokens"] = token_usage.get("input_tokens", 0) + inp
+                    token_usage["output_tokens"] = token_usage.get("output_tokens", 0) + out
+                    token_usage["total_tokens"] = token_usage.get("total_tokens", 0) + tot
+                    token_usage["call_count"] = token_usage.get("call_count", 0) + 1
+
+                    node_stat = by_node.setdefault(
+                        node_name,
+                        {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0},
+                    )
+                    node_stat["input_tokens"] += inp
+                    node_stat["output_tokens"] += out
+                    node_stat["total_tokens"] += tot
+                    node_stat["call_count"] += 1
+        except Exception as exc:  # 采集用量不应影响主流程
+            logger.warning(f"⚠️ [Token用量] 采集失败: {exc}")
+
     def propagate(self, company_name, trade_date, progress_callback=None, task_id=None):
         """Run the trading agents graph for a company on a specific date.
 
@@ -650,6 +832,13 @@ class TradingAgentsGraph:
         current_node_start = None  # 当前节点开始时间
         current_node_name = None  # 当前节点名称
 
+        # 收集分析师工具调用的原始数据（在消息被 "Msg Clear" 节点清空前捕获）
+        # 结构: {"market": [{"tool": ..., "content": ...}], "fundamentals": [...], ...}
+        raw_tool_data: Dict[str, list] = {}
+
+        # 累加各节点 LLM 调用的 token 用量（消息被清空前即时累加）
+        token_usage: Dict[str, Any] = {}
+
         # 保存task_id用于后续保存性能数据
         self._current_task_id = task_id
 
@@ -677,6 +866,8 @@ class TradingAgentsGraph:
 
                 # 在 updates 模式下，chunk 格式为 {node_name: state_update}
                 # 在 values 模式下，chunk 格式为完整的状态
+                self._collect_raw_tool_data(chunk, raw_tool_data)
+                self._collect_token_usage(chunk, token_usage)
                 if progress_callback and args.get("stream_mode") == "updates":
                     # updates 模式：chunk = {"Market Analyst": {...}}
                     self._send_progress_update(chunk, progress_callback)
@@ -721,6 +912,8 @@ class TradingAgentsGraph:
                             logger.info(f"🔍 [TIMING] 开始计时: {node_name}")
                             break
 
+                    self._collect_raw_tool_data(chunk, raw_tool_data)
+                    self._collect_token_usage(chunk, token_usage)
                     self._send_progress_update(chunk, progress_callback)
                     # 累积状态更新
                     if final_state is None:
@@ -738,6 +931,8 @@ class TradingAgentsGraph:
                 for chunk in self.graph.stream(init_agent_state, **args):
                     if not isinstance(chunk, dict):
                         continue
+                    self._collect_raw_tool_data(chunk, raw_tool_data)
+                    self._collect_token_usage(chunk, token_usage)
                     # values 模式下 chunk 为完整状态，直接保留最后一次。
                     final_state = chunk
                     trace.append(chunk)
@@ -766,6 +961,28 @@ class TradingAgentsGraph:
 
         # 将性能数据添加到状态中
         final_state['performance_metrics'] = performance_data
+
+        # 将捕获到的原始工具数据添加到状态中（供上层保存/展示）
+        try:
+            if raw_tool_data:
+                final_state['raw_tool_data'] = raw_tool_data
+                logger.info(f"📥 [原始数据] 已捕获 {sum(len(v) for v in raw_tool_data.values())} 条工具调用结果，覆盖: {list(raw_tool_data.keys())}")
+        except Exception as _raw_err:
+            logger.warning(f"⚠️ [原始数据] 附加 raw_tool_data 失败: {_raw_err}")
+
+        # 将累加的 token 用量添加到状态中（清理内部去重集合后再附加）
+        try:
+            if token_usage and token_usage.get("total_tokens"):
+                token_usage.pop("_seen_ids", None)
+                final_state['token_usage'] = token_usage
+                logger.info(
+                    f"🔢 [Token用量] 本次分析共消耗 tokens: "
+                    f"输入 {token_usage.get('input_tokens', 0)} / "
+                    f"输出 {token_usage.get('output_tokens', 0)} / "
+                    f"合计 {token_usage.get('total_tokens', 0)}（{token_usage.get('call_count', 0)} 次调用）"
+                )
+        except Exception as _tok_err:
+            logger.warning(f"⚠️ [Token用量] 附加 token_usage 失败: {_tok_err}")
 
         # Store current state for reflection
         self.curr_state = final_state

@@ -214,7 +214,9 @@ async def get_reports_list(
                 "summary": doc.get("summary", ""),
                 "file_size": len(str(doc.get("reports", {}))),  # 估算大小
                 "source": doc.get("source", "unknown"),
-                "task_id": doc.get("task_id", "")
+                "task_id": doc.get("task_id", ""),
+                "tokens_used": doc.get("tokens_used", 0),
+                "token_usage": doc.get("token_usage", {})
             }
             reports.append(report)
 
@@ -292,6 +294,7 @@ async def get_report_detail(
                 "research_depth": r.get("research_depth", 1),
                 "summary": r.get("summary", ""),
                 "reports": r.get("reports", {}),
+                "raw_data": r.get("raw_data", {}),
                 "source": "analysis_tasks",
                 "task_id": tasks_doc.get("task_id", report_id),
                 "recommendation": r.get("recommendation", ""),
@@ -299,7 +302,8 @@ async def get_report_detail(
                 "risk_level": r.get("risk_level", "中等"),
                 "key_points": r.get("key_points", []),
                 "execution_time": r.get("execution_time", 0),
-                "tokens_used": r.get("tokens_used", 0)
+                "tokens_used": r.get("tokens_used", 0),
+                "token_usage": r.get("token_usage", {})
             }
         else:
             # 转换为详细格式（analysis_reports 命中）
@@ -330,6 +334,7 @@ async def get_report_detail(
                 "research_depth": doc.get("research_depth", 1),
                 "summary": doc.get("summary", ""),
                 "reports": doc.get("reports", {}),
+                "raw_data": doc.get("raw_data", {}),
                 "source": doc.get("source", "unknown"),
                 "task_id": doc.get("task_id", ""),
                 "recommendation": doc.get("recommendation", ""),
@@ -337,7 +342,8 @@ async def get_report_detail(
                 "risk_level": doc.get("risk_level", "中等"),
                 "key_points": doc.get("key_points", []),
                 "execution_time": doc.get("execution_time", 0),
-                "tokens_used": doc.get("tokens_used", 0)
+                "tokens_used": doc.get("tokens_used", 0),
+                "token_usage": doc.get("token_usage", {})
             }
 
         return {

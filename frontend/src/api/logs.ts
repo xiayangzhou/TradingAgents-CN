@@ -3,6 +3,7 @@
  */
 
 import { ApiClient, type ApiResponse } from './request'
+import { apiUrl } from '@/utils/apiBase'
 
 const unwrapResponse = <T>(promise: Promise<ApiResponse<T>>): Promise<T> =>
   promise.then((res) => res.data)
@@ -73,7 +74,7 @@ export const LogsApi = {
    * 导出日志文件
    */
   async exportLogs(request: LogExportRequest): Promise<Blob> {
-    const response = await fetch('/api/system/system-logs/export', {
+    const response = await fetch(apiUrl('/api/system/system-logs/export'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'

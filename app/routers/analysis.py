@@ -284,6 +284,9 @@ async def get_task_result(
                     "key_points": mongo_result.get("key_points", []),
                     "execution_time": mongo_result.get("execution_time", 0),
                     "tokens_used": mongo_result.get("tokens_used", 0),
+                    "token_usage": mongo_result.get("token_usage", {}),
+                    "model_info": mongo_result.get("model_info", "Unknown"),
+                    "raw_data": mongo_result.get("raw_data", {}),
                     "analysts": mongo_result.get("analysts", []),
                     "research_depth": mongo_result.get("research_depth", "快速"),
                     "reports": mongo_result.get("reports", {}),
@@ -326,6 +329,9 @@ async def get_task_result(
                         "key_points": r.get("key_points", []),
                         "execution_time": r.get("execution_time", 0),
                         "tokens_used": r.get("tokens_used", 0),
+                        "token_usage": r.get("token_usage", {}),
+                        "model_info": r.get("model_info", "Unknown"),
+                        "raw_data": r.get("raw_data", {}),
                         "analysts": r.get("analysts", []),
                         "research_depth": r.get("research_depth", "快速"),
                         "reports": r.get("reports", {}),
@@ -654,6 +660,9 @@ async def get_task_result(
             "key_points": safe_list(result_data.get("key_points")),
             "execution_time": safe_number(result_data.get("execution_time"), 0),
             "tokens_used": safe_number(result_data.get("tokens_used"), 0),
+            "token_usage": safe_dict(result_data.get("token_usage")),
+            "model_info": safe_string(result_data.get("model_info"), "Unknown"),
+            "raw_data": safe_dict(result_data.get("raw_data")),
             "analysts": safe_list(result_data.get("analysts")),
             "research_depth": safe_string(result_data.get("research_depth"), "快速"),
             "detailed_analysis": safe_dict(result_data.get("detailed_analysis")),
@@ -798,6 +807,13 @@ async def submit_batch_analysis(
         MAX_BATCH_SIZE = 10
         if len(stock_symbols) > MAX_BATCH_SIZE:
             raise ValueError(f"批量分析最多支持 {MAX_BATCH_SIZE} 个股票，当前提交了 {len(stock_symbols)} 个")
+
+        # 🤖 批量分析统一使用默认模型（copilot gpt-5.6-sol），忽略前端传入的模型选择。
+        # 仅单股分析支持自选模型；批量/定期任务一律使用默认模型。
+        if request.parameters is not None:
+            request.parameters.quick_analysis_model = None
+            request.parameters.deep_analysis_model = None
+            logger.info("🤖 [批量分析] 已忽略前端模型选择，统一使用默认模型 gpt-5.6-sol")
 
         # 为每只股票创建单股分析任务
         for i, symbol in enumerate(stock_symbols):

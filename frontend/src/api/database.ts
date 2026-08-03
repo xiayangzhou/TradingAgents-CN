@@ -4,6 +4,7 @@
 
 import { ApiClient } from './request'
 import { useAuthStore } from '@/stores/auth'
+import { apiUrl } from '@/utils/apiBase'
 
 // 数据库状态接口
 export interface DatabaseStatus {
@@ -156,7 +157,7 @@ export const databaseApi = {
     sanitize?: boolean  // 是否脱敏（清空敏感字段，用于演示系统）
   }): Promise<Blob> {
     const token = useAuthStore().token
-    return fetch('/api/system/database/export', {
+    return fetch(apiUrl('/api/system/database/export'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

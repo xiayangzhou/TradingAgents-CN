@@ -383,6 +383,29 @@ const routes: RouteRecordRaw[] = [
   },
 
   {
+    path: '/ai-trading',
+    name: 'AITrading',
+    component: () => import('@/layouts/BasicLayout.vue'),
+    meta: {
+      title: 'AI模拟交易',
+      icon: 'MagicStick',
+      requiresAuth: true,
+      transition: 'slide-up'
+    },
+    children: [
+      {
+        path: '',
+        name: 'AITradingHome',
+        component: () => import('@/views/AITrading/index.vue'),
+        meta: {
+          title: 'AI模拟交易',
+          requiresAuth: true
+        }
+      }
+    ]
+  },
+
+  {
     path: '/:pathMatch(.*)*',
     name: 'NotFound',
     component: () => import('@/views/Error/404.vue'),
