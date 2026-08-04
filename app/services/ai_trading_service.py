@@ -23,6 +23,7 @@ AI 模拟交易追踪服务 (AI Simulated Trading Tracker)
 from __future__ import annotations
 
 import re
+import math
 import asyncio
 import logging
 import uuid
@@ -90,6 +91,8 @@ class AITradingService:
         position_pct: float = 1.0,
         price_mode: str = "close",
         initial_cash: Optional[float] = None,
+        initial_position_qty: Optional[float] = None,
+        initial_position_cost: Optional[float] = None,
     ) -> Dict[str, Any]:
         """添加一只追踪股票，并初始化其独立模拟账户。"""
         db = self._db()
@@ -114,6 +117,35 @@ class AITradingService:
         cash0 = float(initial_cash) if initial_cash and initial_cash > 0 else INITIAL_CASH_BY_MARKET[market]
         resolved_name = name or await self._resolve_name(norm_code, market)
 
+        # 初始持仓（可选）：数量按手数取整；成本价缺省用最近收盘价
+        init_position = {"quantity": 0, "avg_cost": 0.0}
+        try:
+            init_qty = float(initial_position_qty) if initial_position_qty else 0.0
+        except (TypeError, ValueError):
+            init_qty = 0.0
+        if init_qty > 0:
+            lot = MARKET_LOT_SIZE.get(market, 1)
+            init_qty = int(init_qty // lot * lot)
+            if init_qty >= lot:
+                cost = None
+                try:
+                    cost = float(initial_position_cost) if initial_position_cost else None
+                except (TypeError, ValueError):
+                    cost = None
+                if not cost or cost <= 0:
+                    klines = await self._get_daily_klines(market, norm_code, limit=5)
+                    if klines:
+                        cost = float(klines[-1].get("close") or 0) or None
+                if cost and cost > 0:
+                    init_position = {"quantity": init_qty, "avg_cost": round(cost, 6)}
+                    logger.info(
+                        f"🤖 [AI追踪] 初始持仓 {norm_code}: {init_qty} 股 @ {cost}"
+                    )
+                else:
+                    logger.warning(
+                        f"🤖 [AI追踪] 无法确定 {norm_code} 初始成本价，忽略初始持仓"
+                    )
+
         now = _now_iso()
         doc = {
             "track_id": str(uuid.uuid4()),
@@ -130,7 +162,8 @@ class AITradingService:
             "price_mode": price_mode,
             "initial_cash": cash0,
             "cash": cash0,
-            "position": {"quantity": 0, "avg_cost": 0.0},
+            "position": init_position,
+            "initial_equity": round(cash0 + init_position["quantity"] * init_position["avg_cost"], 4),
             "realized_pnl": 0.0,
             "last_run_date": None,
             "last_analysis_id": None,
@@ -240,6 +273,261 @@ class AITradingService:
         decision_res = await self._decide_and_place(track)
         steps["decision"] = decision_res
         return steps
+
+    # ------------------------------------------------------------------ #
+    # 回测（backtest）：用历史每日 K 线驱动"逐日分析→下单→次日结算"
+    # ------------------------------------------------------------------ #
+    async def run_backtest(
+        self,
+        user_id: str,
+        code: str,
+        *,
+        days: int = 30,
+        initial_cash: Optional[float] = None,
+        price_mode: str = "close",
+        position_pct: float = 1.0,
+        research_depth: str = "快速",
+        selected_analysts: Optional[List[str]] = None,
+        log_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        对某只股票做一次历史回测（仅用于功能验证）：
+          - 从 days 天前开始，逐个"历史交易日 D"运行一次 as-of D 的分析；
+          - 按 D 收盘价（或均价/目标价）生成限价单；
+          - 用 D 的下一交易日 high/low 判断是否成交，命中则更新独立模拟账户；
+          - 直到最后一个有"次日"可结算的交易日。
+        结果持久化到 ai_backtests（汇总）与 ai_backtest_steps（逐日）。
+        注意：分析对行情/指标按 analysis_date 限制到当日，但新闻/社媒工具可能仍取实时数据，
+        存在一定 look-ahead；本回测目的为功能检测。
+        """
+        import json as _json
+
+        db = self._db()
+        market, norm_code = _detect_market_and_code(code)
+        currency = MARKET_CURRENCY[market]
+        lot = MARKET_LOT_SIZE.get(market, 1)
+        if price_mode not in VALID_PRICE_MODES:
+            price_mode = "close"
+        cash0 = float(initial_cash) if initial_cash and initial_cash > 0 else INITIAL_CASH_BY_MARKET[market]
+
+        def _log(msg: str):
+            line = f"{datetime.now(timezone.utc).isoformat()} | {msg}"
+            logger.info(f"🧪 [回测] {line}")
+            if log_path:
+                try:
+                    with open(log_path, "a", encoding="utf-8") as f:
+                        f.write(line + "\n")
+                except Exception:  # noqa: BLE001
+                    pass
+
+        # 取足够长的历史日线（days 窗口 + 缓冲）
+        klines = await self._get_daily_klines(market, norm_code, limit=max(days * 3, 90))
+        if not klines:
+            raise RuntimeError(f"无法获取 {norm_code} 的历史K线")
+
+        from datetime import timedelta
+        start_cut = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+        window = [b for b in klines if b.get("date") and b["date"] >= start_cut]
+        if len(window) < 2:
+            # 数据不足，退回到用最近 days 根K线
+            window = klines[-max(days, 2):]
+        _log(f"回测窗口: {window[0]['date']} ~ {window[-1]['date']}，共 {len(window)} 个交易日")
+
+        backtest_id = str(uuid.uuid4())
+        account = {"cash": cash0, "position": {"quantity": 0, "avg_cost": 0.0}, "realized_pnl": 0.0}
+
+        bt_doc = {
+            "backtest_id": backtest_id,
+            "user_id": user_id,
+            "code": norm_code,
+            "market": market,
+            "currency": currency,
+            "initial_cash": cash0,
+            "price_mode": price_mode,
+            "position_pct": position_pct,
+            "research_depth": research_depth,
+            "window_start": window[0]["date"],
+            "window_end": window[-1]["date"],
+            "total_days": len(window),
+            "status": "running",
+            "progress": 0,
+            "created_at": _now_iso(),
+            "updated_at": _now_iso(),
+        }
+        await db["ai_backtests"].insert_one(dict(bt_doc))
+        _log(f"backtest_id={backtest_id} 初始资金={cash0} {currency}")
+
+        # 伪 track（复用定价/数量/账户逻辑，但不落库到 ai_trading_tracks）
+        def _pseudo_track():
+            return {
+                "track_id": backtest_id,
+                "user_id": user_id,
+                "code": norm_code,
+                "market": market,
+                "currency": currency,
+                "price_mode": price_mode,
+                "position_pct": position_pct,
+                "research_depth": research_depth,
+                "selected_analysts": selected_analysts,
+                "quick_model": None,
+                "deep_model": None,
+                "cash": account["cash"],
+                "position": account["position"],
+            }
+
+        def _apply_fill_local(side: str, price: float, qty: int):
+            cash = float(account["cash"])
+            pos = account["position"]
+            pos_qty = int(pos.get("quantity", 0))
+            avg = float(pos.get("avg_cost", 0.0))
+            realized_delta = 0.0
+            if side == "buy":
+                cost = round(price * qty, 4)
+                new_qty = pos_qty + qty
+                new_avg = round((avg * pos_qty + price * qty) / new_qty, 6) if new_qty > 0 else price
+                account["cash"] = round(cash - cost, 4)
+                account["position"] = {"quantity": new_qty, "avg_cost": new_avg}
+            else:  # sell
+                qty = min(qty, pos_qty)
+                proceeds = round(price * qty, 4)
+                realized_delta = round((price - avg) * qty, 4)
+                account["realized_pnl"] = round(float(account["realized_pnl"]) + realized_delta, 4)
+                account["cash"] = round(cash + proceeds, 4)
+                new_qty = pos_qty - qty
+                account["position"] = {"quantity": new_qty, "avg_cost": (avg if new_qty > 0 else 0.0)}
+            return realized_delta
+
+        summary = {"filled": 0, "expired": 0, "no_order": 0, "pending": 0, "errors": 0}
+
+        for i, bar in enumerate(window):
+            decision_date = bar["date"]
+            next_bar = window[i + 1] if i + 1 < len(window) else None
+            step = {
+                "backtest_id": backtest_id,
+                "seq": i + 1,
+                "decision_date": decision_date,
+                "next_date": (next_bar or {}).get("date"),
+                "created_at": _now_iso(),
+            }
+            try:
+                _log(f"[{i+1}/{len(window)}] 分析 as_of {decision_date} ...")
+                analysis = await self._run_analysis(_pseudo_track(), analysis_date=decision_date)
+                decision = analysis.get("decision") or {}
+                action = self._normalize_action(decision.get("action"))
+                confidence = float(decision.get("confidence") or 0.5)
+                target_price = decision.get("target_price")
+                step.update({
+                    "analysis_id": analysis.get("analysis_id"),
+                    "action": action,
+                    "confidence": confidence,
+                    "target_price": target_price,
+                    "reasoning": (decision.get("reasoning") or "")[:500],
+                })
+
+                order_price = self._resolve_order_price(_pseudo_track(), bar, target_price)
+                op_valid = order_price is not None and not (isinstance(order_price, float) and math.isnan(float(order_price)))
+                if op_valid:
+                    side, qty, note = self._resolve_side_quantity(_pseudo_track(), action, float(order_price))
+                else:
+                    side, qty, note = None, 0, "无有效价格（行情未就绪）"
+                step.update({"order_price": (float(order_price) if op_valid else None), "side": side, "quantity": qty, "note": note})
+
+                if side is None:
+                    step["result"] = "no_order"
+                    summary["no_order"] += 1
+                elif next_bar is None:
+                    step["result"] = "pending"  # 最后一天没有次日可结算
+                    summary["pending"] += 1
+                else:
+                    lo = float(next_bar["low"]); hi = float(next_bar["high"])
+                    if math.isnan(lo) or math.isnan(hi):
+                        step["result"] = "pending"  # 次日行情未就绪，无法结算
+                        summary["pending"] += 1
+                        _log(f"    次日 {next_bar['date']} 行情未就绪，挂起结算")
+                    elif lo <= float(order_price) <= hi:
+                        realized_delta = _apply_fill_local(side, float(order_price), int(qty))
+                        step["result"] = "filled"
+                        step["fill_price"] = float(order_price)
+                        step["realized_delta"] = realized_delta
+                        summary["filled"] += 1
+                        _log(f"    成交 {side} {qty} @ {order_price}（次日 {next_bar['date']} 区间 [{lo},{hi}]）")
+                    else:
+                        step["result"] = "expired"
+                        summary["expired"] += 1
+                        _log(f"    作废 {side} {qty} @ {order_price}（不在次日区间 [{lo},{hi}]）")
+
+                # 记录当日收盘后账户快照（用 next_bar 收盘估值，无则用当日收盘；均无效则回退成本价）
+                pos_qty = int(account["position"]["quantity"])
+                avg_cost = float(account["position"].get("avg_cost", 0.0) or 0.0)
+                mark_price = float("nan")
+                for cand in ((next_bar or {}).get("close"), bar.get("close"), avg_cost):
+                    try:
+                        cval = float(cand)
+                    except (TypeError, ValueError):
+                        continue
+                    if not math.isnan(cval):
+                        mark_price = cval
+                        break
+                if math.isnan(mark_price):
+                    mark_price = 0.0
+                equity = round(float(account["cash"]) + pos_qty * mark_price, 4)
+                step["account"] = {
+                    "cash": round(float(account["cash"]), 4),
+                    "position_quantity": pos_qty,
+                    "avg_cost": account["position"]["avg_cost"],
+                    "mark_price": mark_price,
+                    "market_value": round(pos_qty * mark_price, 4),
+                    "realized_pnl": account["realized_pnl"],
+                    "equity": equity,
+                    "return_pct": round((equity - cash0) / cash0 * 100, 4) if cash0 > 0 else 0.0,
+                }
+            except Exception as e:  # noqa: BLE001
+                step["result"] = "error"
+                step["error"] = str(e)
+                summary["errors"] += 1
+                _log(f"    [{i+1}] 出错: {e}")
+
+            await db["ai_backtest_steps"].insert_one(dict(step))
+            await db["ai_backtests"].update_one(
+                {"backtest_id": backtest_id},
+                {"$set": {"progress": i + 1, "updated_at": _now_iso(),
+                          "last_account": step.get("account")}},
+            )
+
+        final_equity = float(cash0)
+        last_step_doc = await db["ai_backtest_steps"].find(
+            {"backtest_id": backtest_id}
+        ).sort("seq", -1).to_list(length=len(window) + 1)
+        for s in last_step_doc:
+            eq = (s.get("account") or {}).get("equity")
+            try:
+                eqf = float(eq)
+            except (TypeError, ValueError):
+                continue
+            if not math.isnan(eqf):
+                final_equity = eqf
+                break
+        result = {
+            "backtest_id": backtest_id,
+            "code": norm_code,
+            "market": market,
+            "window_start": window[0]["date"],
+            "window_end": window[-1]["date"],
+            "total_days": len(window),
+            "initial_cash": cash0,
+            "final_cash": round(float(account["cash"]), 4),
+            "final_position": account["position"],
+            "realized_pnl": account["realized_pnl"],
+            "final_equity": final_equity,
+            "total_return_pct": round((final_equity - cash0) / cash0 * 100, 4) if cash0 > 0 else 0.0,
+            "summary": summary,
+        }
+        await db["ai_backtests"].update_one(
+            {"backtest_id": backtest_id},
+            {"$set": {"status": "completed", "result": result, "updated_at": _now_iso()}},
+        )
+        _log(f"回测完成: {_json.dumps(result, ensure_ascii=False, default=str)}")
+        return result
 
     # ------------------------------------------------------------------ #
     # 结算逻辑
@@ -524,8 +812,12 @@ class AITradingService:
     # ------------------------------------------------------------------ #
     # 分析调用（复用 SimpleAnalysisService）
     # ------------------------------------------------------------------ #
-    async def _run_analysis(self, track: Dict[str, Any]) -> Dict[str, Any]:
-        """调用既有分析服务，运行完整分析并读取 decision。"""
+    async def _run_analysis(self, track: Dict[str, Any], analysis_date: Optional[str] = None) -> Dict[str, Any]:
+        """调用既有分析服务，运行完整分析并读取 decision。
+
+        analysis_date: 可选，"YYYY-MM-DD"。用于回测——让分析以历史某天为基准
+        （行情/指标数据会被限制到该日期）。不传则使用当前日期（实时）。
+        """
         from app.services.simple_analysis_service import get_simple_analysis_service
         from app.models.analysis import SingleAnalysisRequest, AnalysisParameters
 
@@ -534,19 +826,25 @@ class AITradingService:
         user_id = track["user_id"]
 
         quick_model, deep_model = await self._resolve_models(track)
-        params = AnalysisParameters(
+        param_kwargs = dict(
             market_type=MARKET_TYPE_CN.get(market, "美股"),
             research_depth=track.get("research_depth") or "快速",
-            selected_analysts=["market", "fundamentals", "news", "social"],
+            selected_analysts=track.get("selected_analysts") or ["market", "fundamentals", "news", "social"],
             quick_analysis_model=quick_model,
             deep_analysis_model=deep_model,
         )
+        if analysis_date:
+            try:
+                param_kwargs["analysis_date"] = datetime.strptime(analysis_date, "%Y-%m-%d")
+            except (TypeError, ValueError):
+                pass
+        params = AnalysisParameters(**param_kwargs)
         req = SingleAnalysisRequest(symbol=code, stock_code=code, parameters=params)
 
         svc = get_simple_analysis_service()
         create = await svc.create_analysis_task(user_id, req)
         task_id = create["task_id"]
-        logger.info(f"🤖 [AI追踪] {code} 启动分析 task={task_id}")
+        logger.info(f"🤖 [AI追踪] {code} 启动分析 task={task_id} as_of={analysis_date or 'now'}")
         await svc.execute_analysis_background(task_id, user_id, req)
 
         # 从 analysis_reports 读取决策（execute 完成后已落库；带小重试）
@@ -676,7 +974,11 @@ class AITradingService:
                 pass
         equity = round(cash + market_value, 4)
         initial = float(track.get("initial_cash", 0.0))
-        total_return_pct = round((equity - initial) / initial * 100, 4) if initial > 0 else 0.0
+        # 回报基准：优先用 initial_equity（含初始持仓成本），否则回退到 initial_cash
+        baseline = float(track.get("initial_equity") or 0.0)
+        if baseline <= 0:
+            baseline = initial
+        total_return_pct = round((equity - baseline) / baseline * 100, 4) if baseline > 0 else 0.0
         return {
             "cash": round(cash, 4),
             "position_quantity": qty,
@@ -687,6 +989,7 @@ class AITradingService:
             "realized_pnl": float(track.get("realized_pnl", 0.0)),
             "equity": equity,
             "initial_cash": initial,
+            "initial_equity": round(baseline, 4),
             "total_return_pct": total_return_pct,
         }
 

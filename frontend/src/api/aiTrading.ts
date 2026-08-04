@@ -69,6 +69,8 @@ export interface AddTrackPayload {
   position_pct?: number
   price_mode?: string
   initial_cash?: number
+  initial_position_qty?: number
+  initial_position_cost?: number
 }
 
 export const aiTradingApi = {

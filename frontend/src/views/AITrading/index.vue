@@ -104,6 +104,14 @@
           <el-input-number v-model="addForm.initial_cash" :min="0" :step="10000" controls-position="right" />
           <span class="hint">留空则按市场默认（美股 10 万美元 / A股·港股 100 万）</span>
         </el-form-item>
+        <el-form-item label="初始持仓">
+          <el-input-number v-model="addForm.initial_position_qty" :min="0" :step="100" controls-position="right" />
+          <span class="hint">初始持有股数，留空为 0（A股按 100 股整手）</span>
+        </el-form-item>
+        <el-form-item label="持仓成本价">
+          <el-input-number v-model="addForm.initial_position_cost" :min="0" :step="1" :precision="2" controls-position="right" />
+          <span class="hint">留空则用最近收盘价作为初始成本</span>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="addVisible = false">取消</el-button>
@@ -162,7 +170,9 @@ const addForm = ref<AddTrackPayload>({
   research_depth: '快速',
   price_mode: 'close',
   position_pct: 1.0,
-  initial_cash: undefined
+  initial_cash: undefined,
+  initial_position_qty: undefined,
+  initial_position_cost: undefined
 })
 
 const detailVisible = ref(false)
@@ -200,7 +210,7 @@ async function loadTracks() {
 }
 
 function openAddDialog() {
-  addForm.value = { code: '', research_depth: '快速', price_mode: 'close', position_pct: 1.0, initial_cash: undefined }
+  addForm.value = { code: '', research_depth: '快速', price_mode: 'close', position_pct: 1.0, initial_cash: undefined, initial_position_qty: undefined, initial_position_cost: undefined }
   addVisible.value = true
 }
 

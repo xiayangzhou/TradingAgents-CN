@@ -27,6 +27,8 @@ class AddTrackRequest(BaseModel):
     position_pct: float = Field(1.0, gt=0, le=1, description="每次买入/卖出使用的资金或持仓比例")
     price_mode: str = Field("close", description="下单价格模式：close(收盘价)/avg(均价)/target(AI目标价)")
     initial_cash: Optional[float] = Field(None, description="初始资金，不传则按市场默认")
+    initial_position_qty: Optional[float] = Field(None, description="初始持仓数量，不传则为0")
+    initial_position_cost: Optional[float] = Field(None, description="初始持仓成本价，不传则用最近收盘价")
 
 
 class StatusRequest(BaseModel):
@@ -48,6 +50,8 @@ async def add_track(payload: AddTrackRequest, current_user: dict = Depends(get_c
             position_pct=payload.position_pct,
             price_mode=payload.price_mode,
             initial_cash=payload.initial_cash,
+            initial_position_qty=payload.initial_position_qty,
+            initial_position_cost=payload.initial_position_cost,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
