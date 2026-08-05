@@ -27,7 +27,7 @@ import math
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.database import get_mongo_db
@@ -277,12 +277,99 @@ class AITradingService:
     # ------------------------------------------------------------------ #
     # 回测（backtest）：用历史每日 K 线驱动"逐日分析→下单→次日结算"
     # ------------------------------------------------------------------ #
+    async def create_backtest(
+        self,
+        user_id: str,
+        code: str,
+        *,
+        days: int = 30,
+        end_date: Optional[str] = None,
+        initial_cash: Optional[float] = None,
+        price_mode: str = "close",
+        position_pct: float = 1.0,
+        research_depth: str = "快速",
+        selected_analysts: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """创建一次性回测任务，并固化其结束日期。"""
+        today = datetime.now(timezone.utc).date()
+        try:
+            fixed_end = datetime.strptime(end_date, "%Y-%m-%d").date() if end_date else today
+        except ValueError as exc:
+            raise ValueError("结束日期格式必须为 YYYY-MM-DD") from exc
+        if fixed_end > today:
+            raise ValueError("结束日期不能晚于触发当天")
+
+        days = min(max(int(days), 2), 365)
+        market, norm_code = _detect_market_and_code(code)
+        if not norm_code:
+            raise ValueError("股票代码不能为空")
+        backtest_id = str(uuid.uuid4())
+        doc = {
+            "backtest_id": backtest_id,
+            "user_id": user_id,
+            "code": norm_code,
+            "market": market,
+            "currency": MARKET_CURRENCY[market],
+            "days": days,
+            "end_date": fixed_end.isoformat(),
+            "initial_cash": (
+                float(initial_cash)
+                if initial_cash and initial_cash > 0
+                else INITIAL_CASH_BY_MARKET[market]
+            ),
+            "price_mode": price_mode if price_mode in VALID_PRICE_MODES else "close",
+            "position_pct": min(max(float(position_pct), 0.01), 1.0),
+            "research_depth": research_depth,
+            "selected_analysts": selected_analysts,
+            "status": "queued",
+            "progress": 0,
+            "total_days": 0,
+            "created_at": _now_iso(),
+            "updated_at": _now_iso(),
+        }
+        await self._db()["ai_backtests"].insert_one(dict(doc))
+        return self._clean(doc)
+
+    async def list_backtests(self, user_id: str) -> List[Dict[str, Any]]:
+        """列出当前用户的回测任务及汇总结果。"""
+        docs = await self._db()["ai_backtests"].find(
+            {"user_id": user_id}
+        ).sort("created_at", -1).limit(100).to_list(None)
+        return [self._clean(doc) for doc in docs]
+
+    async def get_backtest(self, user_id: str, backtest_id: str) -> Optional[Dict[str, Any]]:
+        """读取回测汇总及逐日步骤。"""
+        db = self._db()
+        doc = await db["ai_backtests"].find_one(
+            {"user_id": user_id, "backtest_id": backtest_id}
+        )
+        if not doc:
+            return None
+        steps = await db["ai_backtest_steps"].find(
+            {"backtest_id": backtest_id}
+        ).sort("seq", 1).to_list(None)
+        detail = self._clean(doc)
+        detail["steps"] = [self._clean(step) for step in steps]
+        return detail
+
+    async def mark_backtest_failed(self, backtest_id: str, error: str) -> None:
+        await self._db()["ai_backtests"].update_one(
+            {"backtest_id": backtest_id},
+            {"$set": {
+                "status": "failed",
+                "error": error,
+                "updated_at": _now_iso(),
+            }},
+        )
+
     async def run_backtest(
         self,
         user_id: str,
         code: str,
         *,
         days: int = 30,
+        end_date: Optional[str] = None,
+        backtest_id: Optional[str] = None,
         initial_cash: Optional[float] = None,
         price_mode: str = "close",
         position_pct: float = 1.0,
@@ -325,15 +412,22 @@ class AITradingService:
         if not klines:
             raise RuntimeError(f"无法获取 {norm_code} 的历史K线")
 
-        from datetime import timedelta
-        start_cut = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
-        window = [b for b in klines if b.get("date") and b["date"] >= start_cut]
+        fixed_end = datetime.strptime(
+            end_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "%Y-%m-%d",
+        )
+        start_cut = (fixed_end - timedelta(days=days)).strftime("%Y-%m-%d")
+        end_cut = fixed_end.strftime("%Y-%m-%d")
+        eligible = [b for b in klines if b.get("date") and b["date"] <= end_cut]
+        window = [b for b in eligible if b["date"] >= start_cut]
         if len(window) < 2:
-            # 数据不足，退回到用最近 days 根K线
-            window = klines[-max(days, 2):]
+            # 数据不足时只在固定结束日期之前取最近 days 根，绝不扩展到结束日期之后。
+            window = eligible[-max(days, 2):]
+        if len(window) < 2:
+            raise RuntimeError(f"{norm_code} 在 {end_cut} 前没有足够的历史K线")
         _log(f"回测窗口: {window[0]['date']} ~ {window[-1]['date']}，共 {len(window)} 个交易日")
 
-        backtest_id = str(uuid.uuid4())
+        backtest_id = backtest_id or str(uuid.uuid4())
         account = {"cash": cash0, "position": {"quantity": 0, "avg_cost": 0.0}, "realized_pnl": 0.0}
 
         bt_doc = {
@@ -346,6 +440,8 @@ class AITradingService:
             "price_mode": price_mode,
             "position_pct": position_pct,
             "research_depth": research_depth,
+            "days": days,
+            "end_date": end_cut,
             "window_start": window[0]["date"],
             "window_end": window[-1]["date"],
             "total_days": len(window),
@@ -354,7 +450,14 @@ class AITradingService:
             "created_at": _now_iso(),
             "updated_at": _now_iso(),
         }
-        await db["ai_backtests"].insert_one(dict(bt_doc))
+        existing = await db["ai_backtests"].find_one({"backtest_id": backtest_id})
+        if existing:
+            await db["ai_backtests"].update_one(
+                {"backtest_id": backtest_id},
+                {"$set": bt_doc},
+            )
+        else:
+            await db["ai_backtests"].insert_one(dict(bt_doc))
         _log(f"backtest_id={backtest_id} 初始资金={cash0} {currency}")
 
         # 伪 track（复用定价/数量/账户逻辑，但不落库到 ai_trading_tracks）

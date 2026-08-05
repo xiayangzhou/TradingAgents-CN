@@ -73,6 +73,75 @@ export interface AddTrackPayload {
   initial_position_cost?: number
 }
 
+export interface CreateBacktestPayload {
+  code: string
+  days?: number
+  end_date?: string
+  initial_cash?: number
+  position_pct?: number
+  price_mode?: string
+  research_depth?: string
+  selected_analysts?: string[]
+}
+
+export interface BacktestStep {
+  seq: number
+  decision_date: string
+  next_date?: string | null
+  action?: string
+  side?: 'buy' | 'sell' | null
+  quantity?: number
+  order_price?: number | null
+  result: 'filled' | 'expired' | 'no_order' | 'pending' | 'error' | string
+  confidence?: number
+  reasoning?: string
+  error?: string
+  account?: {
+    cash: number
+    position_quantity: number
+    avg_cost: number
+    mark_price: number
+    market_value: number
+    realized_pnl: number
+    equity: number
+    return_pct: number
+  }
+}
+
+export interface AIBacktest {
+  backtest_id: string
+  code: string
+  market: string
+  currency: string
+  days: number
+  end_date: string
+  window_start?: string
+  window_end?: string
+  status: 'queued' | 'running' | 'completed' | 'failed'
+  progress: number
+  total_days: number
+  initial_cash: number
+  error?: string | null
+  created_at: string
+  updated_at: string
+  result?: {
+    initial_cash: number
+    final_cash: number
+    final_position: { quantity: number; avg_cost: number }
+    realized_pnl: number
+    final_equity: number
+    total_return_pct: number
+    summary: {
+      filled: number
+      expired: number
+      no_order: number
+      pending: number
+      errors: number
+    }
+  }
+  steps?: BacktestStep[]
+}
+
 export const aiTradingApi = {
   async listTracks() {
     return ApiClient.get<{ items: AITrack[] }>('/api/ai-trading/tracks')
@@ -91,5 +160,14 @@ export const aiTradingApi = {
   },
   async runNow(trackId: string) {
     return ApiClient.post<{ message: string }>(`/api/ai-trading/tracks/${trackId}/run`, {}, { showLoading: true })
+  },
+  async createBacktest(data: CreateBacktestPayload) {
+    return ApiClient.post<{ backtest: AIBacktest; message: string }>('/api/ai-trading/backtests', data, { showLoading: true })
+  },
+  async listBacktests() {
+    return ApiClient.get<{ items: AIBacktest[] }>('/api/ai-trading/backtests')
+  },
+  async getBacktest(backtestId: string) {
+    return ApiClient.get<{ backtest: AIBacktest }>(`/api/ai-trading/backtests/${backtestId}`)
   }
 }

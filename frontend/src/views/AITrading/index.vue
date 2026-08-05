@@ -9,7 +9,7 @@
         </p>
       </div>
       <div class="header-actions">
-        <el-button :loading="loading" @click="loadTracks">刷新</el-button>
+        <el-button :loading="loading || backtestLoading" @click="loadAll">刷新</el-button>
         <el-button type="primary" @click="openAddDialog">添加追踪股票</el-button>
       </div>
     </div>
@@ -74,6 +74,67 @@
       </el-table-column>
     </el-table>
 
+    <div class="section-header">
+      <div>
+        <h3>历史回测</h3>
+        <p>每次回测均为一次性任务；结束日期创建后固定，不会在新的一天继续追加分析。</p>
+      </div>
+      <el-button type="primary" @click="openBacktestDialog">新建回测</el-button>
+    </div>
+
+    <el-table
+      :data="backtests"
+      v-loading="backtestLoading"
+      style="width: 100%"
+      empty-text="暂无回测记录"
+    >
+      <el-table-column prop="code" label="股票" width="110" />
+      <el-table-column label="固定区间" min-width="210">
+        <template #default="{ row }">
+          {{ row.window_start || `结束日前 ${row.days} 天` }} → {{ row.window_end || row.end_date }}
+        </template>
+      </el-table-column>
+      <el-table-column label="状态/进度" width="180">
+        <template #default="{ row }">
+          <el-tag size="small" :type="backtestStatusType(row.status)">
+            {{ backtestStatusText(row.status) }}
+          </el-tag>
+          <span class="progress-text">{{ row.progress || 0 }}/{{ row.total_days || '?' }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="最终权益" width="150">
+        <template #default="{ row }">
+          {{ row.result ? `${fmt(row.result.final_equity)} ${row.currency}` : '—' }}
+        </template>
+      </el-table-column>
+      <el-table-column label="回报" width="110">
+        <template #default="{ row }">
+          <span
+            v-if="row.result"
+            :class="['ret', row.result.total_return_pct >= 0 ? 'up' : 'down']"
+          >
+            {{ row.result.total_return_pct >= 0 ? '+' : '' }}{{ fmt(row.result.total_return_pct) }}%
+          </span>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="结果统计" min-width="230">
+        <template #default="{ row }">
+          <span v-if="row.result">
+            成交 {{ row.result.summary.filled }} · 作废 {{ row.result.summary.expired }}
+            · 未下单 {{ row.result.summary.no_order }} · 错误 {{ row.result.summary.errors }}
+          </span>
+          <span v-else-if="row.error" class="ret down">{{ row.error }}</span>
+          <span v-else class="muted">等待完成</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="90" fixed="right">
+        <template #default="{ row }">
+          <el-button size="small" @click="openBacktestDetail(row)">详情</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
     <!-- 添加对话框 -->
     <el-dialog v-model="addVisible" title="添加追踪股票" width="520px">
       <el-form :model="addForm" label-width="120px">
@@ -119,6 +180,122 @@
       </template>
     </el-dialog>
 
+    <!-- 新建回测 -->
+    <el-dialog v-model="backtestCreateVisible" title="新建一次性回测" width="520px">
+      <el-alert
+        title="结束日期将在触发时固化；即使任务跨天运行，也不会分析结束日期之后的数据。"
+        type="info"
+        :closable="false"
+        show-icon
+        class="dialog-alert"
+      />
+      <el-form :model="backtestForm" label-width="110px">
+        <el-form-item label="股票代码" required>
+          <el-input v-model="backtestForm.code" placeholder="如 MSFT、0700.HK、000001" />
+        </el-form-item>
+        <el-form-item label="回测长度">
+          <el-input-number v-model="backtestForm.days" :min="2" :max="365" />
+          <span class="hint">结束日期之前的自然日数量（默认 30 天）</span>
+        </el-form-item>
+        <el-form-item label="结束日期" required>
+          <el-date-picker
+            v-model="backtestForm.end_date"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :disabled-date="disableFutureDate"
+            style="width: 100%"
+          />
+          <span class="hint">默认触发当天，创建后不可自动延长</span>
+        </el-form-item>
+        <el-form-item label="分析深度">
+          <el-select v-model="backtestForm.research_depth" style="width: 100%">
+            <el-option label="快速（推荐）" value="快速" />
+            <el-option label="基础" value="基础" />
+            <el-option label="标准" value="标准" />
+            <el-option label="深度" value="深度" />
+            <el-option label="全面" value="全面" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="下单价格">
+          <el-select v-model="backtestForm.price_mode" style="width: 100%">
+            <el-option label="收盘价" value="close" />
+            <el-option label="均价" value="avg" />
+            <el-option label="AI 目标价" value="target" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="初始资金">
+          <el-input-number
+            v-model="backtestForm.initial_cash"
+            :min="1"
+            :step="10000"
+            controls-position="right"
+          />
+          <span class="hint">留空使用市场默认资金</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="backtestCreateVisible = false">取消</el-button>
+        <el-button type="primary" :loading="backtestSubmitting" @click="submitBacktest">
+          开始回测
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 回测详情 -->
+    <el-dialog
+      v-model="backtestDetailVisible"
+      :title="`回测详情 - ${currentBacktest?.code || ''}`"
+      width="1080px"
+    >
+      <div v-if="currentBacktest?.result" class="backtest-summary">
+        <el-statistic title="初始资金" :value="currentBacktest.result.initial_cash" />
+        <el-statistic title="最终权益" :value="currentBacktest.result.final_equity" />
+        <el-statistic
+          title="总回报 (%)"
+          :value="currentBacktest.result.total_return_pct"
+          :value-style="{ color: currentBacktest.result.total_return_pct >= 0 ? '#67c23a' : '#f56c6c' }"
+        />
+        <el-statistic title="已实现盈亏" :value="currentBacktest.result.realized_pnl" />
+      </div>
+      <div v-if="currentBacktest?.error" class="err-banner">{{ currentBacktest.error }}</div>
+      <el-table
+        :data="currentBacktest?.steps || []"
+        size="small"
+        max-height="520"
+        empty-text="任务尚未产生逐日结果"
+      >
+        <el-table-column prop="seq" label="#" width="45" />
+        <el-table-column prop="decision_date" label="分析日" width="105" />
+        <el-table-column label="AI结论" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="actionType(row.action)">{{ row.action || '—' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="订单" width="180">
+          <template #default="{ row }">
+            {{ sideText(row.side) }} {{ row.quantity || 0 }}
+            <span v-if="row.order_price != null">@ {{ fmt(row.order_price) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="结果" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="backtestResultType(row.result)">
+              {{ backtestResultText(row.result) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="账户权益" width="125">
+          <template #default="{ row }">{{ fmt(row.account?.equity) }}</template>
+        </el-table-column>
+        <el-table-column label="回报" width="90">
+          <template #default="{ row }">{{ fmt(row.account?.return_pct) }}%</template>
+        </el-table-column>
+        <el-table-column label="说明" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.error || row.reasoning || '—' }}</template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
     <!-- 详情对话框 -->
     <el-dialog v-model="detailVisible" :title="`订单历史 - ${current?.code || ''}`" width="860px">
       <div v-if="current?.last_error" class="err-banner">最近错误：{{ current.last_error }}</div>
@@ -156,9 +333,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { aiTradingApi, type AITrack, type AddTrackPayload } from '@/api/aiTrading'
+import {
+  aiTradingApi,
+  type AIBacktest,
+  type AITrack,
+  type AddTrackPayload,
+  type CreateBacktestPayload
+} from '@/api/aiTrading'
 
 const loading = ref(false)
 const submitting = ref(false)
@@ -177,6 +360,23 @@ const addForm = ref<AddTrackPayload>({
 
 const detailVisible = ref(false)
 const current = ref<AITrack | null>(null)
+const backtestLoading = ref(false)
+const backtestSubmitting = ref(false)
+const backtests = ref<AIBacktest[]>([])
+const backtestCreateVisible = ref(false)
+const backtestDetailVisible = ref(false)
+const currentBacktest = ref<AIBacktest | null>(null)
+const utcToday = () => new Date().toISOString().slice(0, 10)
+const backtestForm = ref<CreateBacktestPayload>({
+  code: '',
+  days: 30,
+  end_date: utcToday(),
+  research_depth: '快速',
+  price_mode: 'close',
+  position_pct: 1,
+  initial_cash: undefined
+})
+let backtestPollTimer: ReturnType<typeof setInterval> | undefined
 
 function fmt(v: any) {
   if (v == null || isNaN(Number(v))) return '—'
@@ -196,6 +396,21 @@ function statusType(s: string): any {
 function statusText(s: string) {
   return ({ pending: '待成交', filled: '已成交', expired: '未成交', skipped: '未下单' } as Record<string, string>)[s] || s
 }
+function backtestStatusType(s: string): any {
+  return ({ queued: 'info', running: 'warning', completed: 'success', failed: 'danger' } as Record<string, string>)[s] || ''
+}
+function backtestStatusText(s: string) {
+  return ({ queued: '排队中', running: '运行中', completed: '已完成', failed: '失败' } as Record<string, string>)[s] || s
+}
+function backtestResultType(s: string): any {
+  return ({ filled: 'success', expired: 'info', no_order: '', pending: 'warning', error: 'danger' } as Record<string, string>)[s] || ''
+}
+function backtestResultText(s: string) {
+  return ({ filled: '已成交', expired: '已作废', no_order: '未下单', pending: '待结算', error: '错误' } as Record<string, string>)[s] || s
+}
+function disableFutureDate(date: Date) {
+  return date.getTime() > Date.now()
+}
 
 async function loadTracks() {
   loading.value = true
@@ -208,6 +423,80 @@ async function loadTracks() {
     loading.value = false
   }
 }
+
+  async function loadBacktests(silent = false) {
+    if (!silent) backtestLoading.value = true
+    try {
+      const res = await aiTradingApi.listBacktests()
+      if (res.success) backtests.value = res.data.items || []
+    } catch (e) {
+      if (!silent) ElMessage.error('加载回测记录失败')
+    } finally {
+      if (!silent) backtestLoading.value = false
+    }
+  }
+
+  async function loadAll() {
+    await Promise.all([loadTracks(), loadBacktests()])
+  }
+
+  function openBacktestDialog() {
+    backtestForm.value = {
+      code: '',
+      days: 30,
+      end_date: utcToday(),
+      research_depth: '快速',
+      price_mode: 'close',
+      position_pct: 1,
+      initial_cash: undefined
+    }
+    backtestCreateVisible.value = true
+  }
+
+  async function submitBacktest() {
+    if (!backtestForm.value.code?.trim()) {
+      ElMessage.warning('请输入股票代码')
+      return
+    }
+    if (!backtestForm.value.end_date) {
+      ElMessage.warning('请选择结束日期')
+      return
+    }
+    try {
+      await ElMessageBox.confirm(
+        `将逐日运行约 ${backtestForm.value.days || 30} 天的完整 AI 分析，可能耗时数小时。结束日期固定为 ${backtestForm.value.end_date}，是否继续？`,
+        '开始回测',
+        { type: 'warning' }
+      )
+    } catch {
+      return
+    }
+    backtestSubmitting.value = true
+    try {
+      const res = await aiTradingApi.createBacktest(backtestForm.value)
+      if (res.success) {
+        ElMessage.success('回测已开始，可在列表中查看进度')
+        backtestCreateVisible.value = false
+        await loadBacktests()
+      }
+    } catch (e: any) {
+      ElMessage.error(e?.response?.data?.detail || '创建回测失败')
+    } finally {
+      backtestSubmitting.value = false
+    }
+  }
+
+  async function openBacktestDetail(row: AIBacktest) {
+    try {
+      const res = await aiTradingApi.getBacktest(row.backtest_id)
+      if (res.success) {
+        currentBacktest.value = res.data.backtest
+        backtestDetailVisible.value = true
+      }
+    } catch {
+      ElMessage.error('加载回测详情失败')
+    }
+  }
 
 function openAddDialog() {
   addForm.value = { code: '', research_depth: '快速', price_mode: 'close', position_pct: 1.0, initial_cash: undefined, initial_position_qty: undefined, initial_position_cost: undefined }
@@ -283,7 +572,18 @@ async function removeTrack(row: AITrack) {
   }
 }
 
-onMounted(loadTracks)
+onMounted(() => {
+  loadAll()
+  backtestPollTimer = setInterval(() => {
+    if (backtests.value.some(item => item.status === 'queued' || item.status === 'running')) {
+      loadBacktests(true)
+    }
+  }, 30000)
+})
+
+onUnmounted(() => {
+  if (backtestPollTimer) clearInterval(backtestPollTimer)
+})
 </script>
 
 <style scoped lang="scss">
@@ -303,6 +603,27 @@ onMounted(loadTracks)
 .stock-cell { display: flex; align-items: center; gap: 8px; }
 .stock-code { font-weight: 600; }
 .stock-name { font-size: 12px; color: var(--el-text-color-secondary); }
+.section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 28px 0 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  h3 { margin: 0 0 5px; }
+  p { margin: 0; color: var(--el-text-color-secondary); font-size: 13px; }
+}
+.progress-text { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+.dialog-alert { margin-bottom: 18px; }
+.backtest-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  margin-bottom: 18px;
+  padding: 14px;
+  background: var(--el-fill-color-lighter);
+  border-radius: 6px;
+}
 .muted { color: var(--el-text-color-placeholder); }
 .ret.up { color: var(--el-color-success); }
 .ret.down { color: var(--el-color-danger); }

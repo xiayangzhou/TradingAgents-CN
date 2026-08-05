@@ -7,7 +7,7 @@ AI 模拟交易追踪 API
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import List, Optional
 import logging
 
 from app.routers.auth_db import get_current_user
@@ -33,6 +33,17 @@ class AddTrackRequest(BaseModel):
 
 class StatusRequest(BaseModel):
     status: str = Field(..., description="active 或 paused")
+
+
+class CreateBacktestRequest(BaseModel):
+    code: str = Field(..., description="股票代码（支持A股/港股/美股）")
+    days: int = Field(30, ge=2, le=365, description="结束日期之前的自然日窗口")
+    end_date: Optional[str] = Field(None, description="固定结束日期 YYYY-MM-DD；默认触发当天")
+    initial_cash: Optional[float] = Field(None, gt=0, description="初始资金")
+    position_pct: float = Field(1.0, gt=0, le=1)
+    price_mode: str = Field("close", description="close/avg/target")
+    research_depth: str = Field("快速")
+    selected_analysts: Optional[List[str]] = None
 
 
 @router.post("/tracks", response_model=dict)
@@ -113,3 +124,67 @@ async def run_track_now(track_id: str, background_tasks: BackgroundTasks,
 
     background_tasks.add_task(_run)
     return ok({"message": "已在后台开始执行分析周期，请稍后刷新查看结果"})
+
+
+@router.post("/backtests", response_model=dict)
+async def create_backtest(
+    payload: CreateBacktestRequest,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+):
+    """创建一次性回测；结束日期在触发时固化，任务跨天也不会继续扩展。"""
+    svc = get_ai_trading_service()
+    try:
+        task = await svc.create_backtest(
+            current_user["id"],
+            payload.code,
+            days=payload.days,
+            end_date=payload.end_date,
+            initial_cash=payload.initial_cash,
+            position_pct=payload.position_pct,
+            price_mode=payload.price_mode,
+            research_depth=payload.research_depth,
+            selected_analysts=payload.selected_analysts,
+        )
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    async def _run():
+        try:
+            await svc.run_backtest(
+                current_user["id"],
+                task["code"],
+                days=task["days"],
+                end_date=task["end_date"],
+                backtest_id=task["backtest_id"],
+                initial_cash=task["initial_cash"],
+                position_pct=task["position_pct"],
+                price_mode=task["price_mode"],
+                research_depth=task["research_depth"],
+                selected_analysts=task.get("selected_analysts"),
+            )
+        except Exception as e:  # noqa: BLE001
+            await svc.mark_backtest_failed(task["backtest_id"], str(e))
+            logger.error(
+                f"🧪 [回测] 任务失败 {task['backtest_id']}: {e}",
+                exc_info=True,
+            )
+
+    background_tasks.add_task(_run)
+    return ok({"backtest": task, "message": "回测已在后台开始执行"})
+
+
+@router.get("/backtests", response_model=dict)
+async def list_backtests(current_user: dict = Depends(get_current_user)):
+    items = await get_ai_trading_service().list_backtests(current_user["id"])
+    return ok({"items": items})
+
+
+@router.get("/backtests/{backtest_id}", response_model=dict)
+async def get_backtest(backtest_id: str, current_user: dict = Depends(get_current_user)):
+    detail = await get_ai_trading_service().get_backtest(
+        current_user["id"], backtest_id
+    )
+    if not detail:
+        raise HTTPException(status_code=404, detail="回测不存在")
+    return ok({"backtest": detail})
