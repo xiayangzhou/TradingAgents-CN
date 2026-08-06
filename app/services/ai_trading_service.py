@@ -93,6 +93,7 @@ class AITradingService:
         initial_cash: Optional[float] = None,
         initial_position_qty: Optional[float] = None,
         initial_position_cost: Optional[float] = None,
+        allow_short: bool = False,
     ) -> Dict[str, Any]:
         """添加一只追踪股票，并初始化其独立模拟账户。"""
         db = self._db()
@@ -160,6 +161,7 @@ class AITradingService:
             "deep_model": deep_model,
             "position_pct": position_pct,
             "price_mode": price_mode,
+            "allow_short": bool(allow_short),
             "initial_cash": cash0,
             "cash": cash0,
             "position": init_position,
@@ -289,6 +291,7 @@ class AITradingService:
         position_pct: float = 1.0,
         research_depth: str = "快速",
         selected_analysts: Optional[List[str]] = None,
+        allow_short: bool = False,
     ) -> Dict[str, Any]:
         """创建一次性回测任务，并固化其结束日期。"""
         today = datetime.now(timezone.utc).date()
@@ -321,6 +324,7 @@ class AITradingService:
             "position_pct": min(max(float(position_pct), 0.01), 1.0),
             "research_depth": research_depth,
             "selected_analysts": selected_analysts,
+            "allow_short": bool(allow_short),
             "status": "queued",
             "progress": 0,
             "total_days": 0,
@@ -375,6 +379,7 @@ class AITradingService:
         position_pct: float = 1.0,
         research_depth: str = "快速",
         selected_analysts: Optional[List[str]] = None,
+        allow_short: bool = False,
         log_path: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
@@ -440,6 +445,7 @@ class AITradingService:
             "price_mode": price_mode,
             "position_pct": position_pct,
             "research_depth": research_depth,
+            "allow_short": bool(allow_short),
             "days": days,
             "end_date": end_cut,
             "window_start": window[0]["date"],
@@ -471,6 +477,9 @@ class AITradingService:
                 "price_mode": price_mode,
                 "position_pct": position_pct,
                 "research_depth": research_depth,
+                "allow_short": bool(allow_short),
+                "initial_cash": cash0,
+                "initial_equity": cash0,
                 "selected_analysts": selected_analysts,
                 "quick_model": None,
                 "deep_model": None,
@@ -479,26 +488,20 @@ class AITradingService:
             }
 
         def _apply_fill_local(side: str, price: float, qty: int):
-            cash = float(account["cash"])
-            pos = account["position"]
-            pos_qty = int(pos.get("quantity", 0))
-            avg = float(pos.get("avg_cost", 0.0))
-            realized_delta = 0.0
-            if side == "buy":
-                cost = round(price * qty, 4)
-                new_qty = pos_qty + qty
-                new_avg = round((avg * pos_qty + price * qty) / new_qty, 6) if new_qty > 0 else price
-                account["cash"] = round(cash - cost, 4)
-                account["position"] = {"quantity": new_qty, "avg_cost": new_avg}
-            else:  # sell
-                qty = min(qty, pos_qty)
-                proceeds = round(price * qty, 4)
-                realized_delta = round((price - avg) * qty, 4)
-                account["realized_pnl"] = round(float(account["realized_pnl"]) + realized_delta, 4)
-                account["cash"] = round(cash + proceeds, 4)
-                new_qty = pos_qty - qty
-                account["position"] = {"quantity": new_qty, "avg_cost": (avg if new_qty > 0 else 0.0)}
-            return realized_delta
+            updated = self._calculate_fill(
+                cash=float(account["cash"]),
+                position=account["position"],
+                realized_pnl=float(account["realized_pnl"]),
+                side=side,
+                fill_price=price,
+                quantity=qty,
+            )
+            account.update({
+                "cash": updated["cash"],
+                "position": updated["position"],
+                "realized_pnl": updated["realized_pnl"],
+            })
+            return updated["realized_pnl_delta"]
 
         summary = {"filled": 0, "expired": 0, "no_order": 0, "pending": 0, "errors": 0}
 
@@ -707,47 +710,70 @@ class AITradingService:
     async def _apply_fill(self, track: Dict[str, Any], order: Dict[str, Any], fill_price: float) -> Dict[str, Any]:
         """把一笔成交应用到 track 的独立账户上（现金/持仓/已实现盈亏）。"""
         db = self._db()
-        side = order["side"]
-        qty = int(order["quantity"])
-        cash = float(track.get("cash", 0.0))
-        pos = track.get("position", {}) or {}
-        pos_qty = int(pos.get("quantity", 0))
-        avg_cost = float(pos.get("avg_cost", 0.0))
-        realized = float(track.get("realized_pnl", 0.0))
-        realized_delta = 0.0
-
-        if side == "buy":
-            cost = round(fill_price * qty, 4)
-            if cost > cash + 1e-6:
-                # 现金不足，按可买数量修正（保底逻辑，正常不会触发）
-                qty = int(cash // fill_price)
-                cost = round(fill_price * qty, 4)
-            new_qty = pos_qty + qty
-            new_avg = round((avg_cost * pos_qty + fill_price * qty) / new_qty, 6) if new_qty > 0 else fill_price
-            cash = round(cash - cost, 4)
-            pos = {"quantity": new_qty, "avg_cost": new_avg}
-        else:  # sell
-            qty = min(qty, pos_qty)
-            proceeds = round(fill_price * qty, 4)
-            realized_delta = round((fill_price - avg_cost) * qty, 4)
-            realized = round(realized + realized_delta, 4)
-            cash = round(cash + proceeds, 4)
-            new_qty = pos_qty - qty
-            pos = {"quantity": new_qty, "avg_cost": (avg_cost if new_qty > 0 else 0.0)}
+        updated = self._calculate_fill(
+            cash=float(track.get("cash", 0.0)),
+            position=track.get("position", {}) or {},
+            realized_pnl=float(track.get("realized_pnl", 0.0)),
+            side=order["side"],
+            fill_price=fill_price,
+            quantity=int(order["quantity"]),
+        )
 
         await db["ai_trading_tracks"].update_one(
             {"track_id": track["track_id"]},
             {"$set": {
-                "cash": cash,
-                "position": pos,
-                "realized_pnl": realized,
+                "cash": updated["cash"],
+                "position": updated["position"],
+                "realized_pnl": updated["realized_pnl"],
                 "updated_at": _now_iso(),
             }},
         )
+        return updated
+
+    @staticmethod
+    def _calculate_fill(
+        *,
+        cash: float,
+        position: Dict[str, Any],
+        realized_pnl: float,
+        side: str,
+        fill_price: float,
+        quantity: int,
+    ) -> Dict[str, Any]:
+        """Apply a fill to a signed position (positive=long, negative=short)."""
+        qty = max(int(quantity), 0)
+        pos_qty = int(position.get("quantity", 0))
+        avg_cost = float(position.get("avg_cost", 0.0) or 0.0)
+        delta = qty if side == "buy" else -qty
+        new_qty = pos_qty + delta
+        realized_delta = 0.0
+
+        if pos_qty == 0 or (pos_qty > 0 and delta > 0) or (pos_qty < 0 and delta < 0):
+            total_abs = abs(pos_qty) + abs(delta)
+            new_avg = (
+                round((avg_cost * abs(pos_qty) + fill_price * abs(delta)) / total_abs, 6)
+                if total_abs
+                else 0.0
+            )
+        else:
+            closing_qty = min(abs(pos_qty), abs(delta))
+            if pos_qty > 0:
+                realized_delta = round((fill_price - avg_cost) * closing_qty, 4)
+            else:
+                realized_delta = round((avg_cost - fill_price) * closing_qty, 4)
+            if new_qty == 0:
+                new_avg = 0.0
+            elif (new_qty > 0) != (pos_qty > 0):
+                new_avg = round(fill_price, 6)
+            else:
+                new_avg = avg_cost
+
+        new_cash = round(float(cash) - fill_price * delta, 4)
+        new_realized = round(float(realized_pnl) + realized_delta, 4)
         return {
-            "cash": cash,
-            "position": pos,
-            "realized_pnl": realized,
+            "cash": new_cash,
+            "position": {"quantity": new_qty, "avg_cost": new_avg},
+            "realized_pnl": new_realized,
             "realized_pnl_delta": realized_delta,
         }
 
@@ -885,30 +911,51 @@ class AITradingService:
             return None
 
     def _resolve_side_quantity(self, track, action, price) -> Tuple[Optional[str], int, str]:
-        """根据 AI 结论与账户状态确定买卖方向和数量。"""
+        """根据 AI 结论与账户状态确定方向和数量；持仓数量可为负数（空头）。"""
         market = track["market"]
         lot = MARKET_LOT_SIZE.get(market, 1)
         pct = float(track.get("position_pct", 1.0))
         pos = track.get("position", {}) or {}
         pos_qty = int(pos.get("quantity", 0))
         cash = float(track.get("cash", 0.0))
+        allow_short = bool(track.get("allow_short", False))
+
+        def _round_lot(raw_qty: int) -> int:
+            return (raw_qty // lot) * lot if lot > 1 else raw_qty
+
+        def _position_fraction_qty(quantity: int) -> int:
+            raw_qty = int(abs(quantity) * pct)
+            qty = _round_lot(raw_qty)
+            if qty < 1:
+                qty = abs(quantity)
+            return min(qty, abs(quantity))
 
         if action == "买入":
+            if pos_qty < 0:
+                return ("buy", _position_fraction_qty(pos_qty), "回补空头持仓")
             budget = cash * pct
             raw_qty = int(budget // price)
-            qty = (raw_qty // lot) * lot
+            qty = _round_lot(raw_qty)
             if qty < lot:
                 return (None, 0, "现金不足以买入一手")
             return ("buy", qty, "")
         if action == "卖出":
-            if pos_qty <= 0:
-                return (None, 0, "无持仓可卖出")
-            raw_qty = int(pos_qty * pct)
-            qty = (raw_qty // lot) * lot if lot > 1 else raw_qty
-            if qty < 1:
-                qty = pos_qty  # 持仓不足一手时全部卖出
-            qty = min(qty, pos_qty)
-            return ("sell", qty, "")
+            if pos_qty > 0:
+                return ("sell", _position_fraction_qty(pos_qty), "平多头持仓")
+            if not allow_short:
+                return (None, 0, "无多头持仓且未启用做空")
+
+            baseline = float(
+                track.get("initial_equity")
+                or track.get("initial_cash")
+                or max(cash + pos_qty * price, 0.0)
+            )
+            max_short_qty = _round_lot(int((baseline * pct) // price))
+            remaining = max(max_short_qty - abs(pos_qty), 0)
+            qty = _round_lot(remaining)
+            if qty < lot:
+                return (None, 0, "空头仓位已达到配置上限")
+            return ("sell", qty, "开立空头持仓" if pos_qty == 0 else "增加空头持仓")
         # 持有
         return (None, 0, "AI建议持有")
 
@@ -929,12 +976,40 @@ class AITradingService:
         user_id = track["user_id"]
 
         quick_model, deep_model = await self._resolve_models(track)
+        pos = track.get("position", {}) or {}
+        pos_qty = int(pos.get("quantity", 0))
+        avg_cost = float(pos.get("avg_cost", 0.0) or 0.0)
+        allow_short = bool(track.get("allow_short", False))
+        if pos_qty > 0:
+            position_text = f"多头 {pos_qty} 股，平均成本 {avg_cost}"
+        elif pos_qty < 0:
+            position_text = f"空头 {abs(pos_qty)} 股，平均开仓价 {avg_cost}"
+        else:
+            position_text = "空仓"
+        if allow_short:
+            short_rule = (
+                "允许做空。若判断后续下跌且当前无多仓，SELL 表示开立空头；"
+                "若当前为空头，BUY 表示回补。不要把 SELL 仅理解为平多。"
+            )
+        else:
+            short_rule = (
+                "禁止做空。当前无多仓时不得建议 SELL 开空；此时应在 BUY 或 HOLD 中选择。"
+            )
+        trading_context = (
+            "\n模拟交易账户与执行约束（最终交易决策必须遵守）：\n"
+            f"- 当前现金：{float(track.get('cash', 0.0)):.4f} {track.get('currency', '')}\n"
+            f"- 当前持仓：{position_text}\n"
+            f"- 单次仓位比例：{float(track.get('position_pct', 1.0)):.0%}\n"
+            f"- {short_rule}\n"
+            "- 最终建议仍须明确输出 BUY/SELL/HOLD（买入/卖出/持有），执行器会据此下单。"
+        )
         param_kwargs = dict(
             market_type=MARKET_TYPE_CN.get(market, "美股"),
             research_depth=track.get("research_depth") or "快速",
             selected_analysts=track.get("selected_analysts") or ["market", "fundamentals", "news", "social"],
             quick_analysis_model=quick_model,
             deep_analysis_model=deep_model,
+            trading_context=trading_context,
         )
         if analysis_date:
             try:
@@ -1066,7 +1141,7 @@ class AITradingService:
         last_price = None
         market_value = 0.0
         unrealized = 0.0
-        if qty > 0:
+        if qty != 0:
             try:
                 klines = await self._get_daily_klines(track["market"], track["code"], limit=3)
                 if klines:
@@ -1075,6 +1150,8 @@ class AITradingService:
                     unrealized = round((last_price - avg_cost) * qty, 4)
             except Exception:  # noqa: BLE001
                 pass
+            if last_price is None:
+                market_value = round(avg_cost * qty, 4)
         equity = round(cash + market_value, 4)
         initial = float(track.get("initial_cash", 0.0))
         # 回报基准：优先用 initial_equity（含初始持仓成本），否则回退到 initial_cash

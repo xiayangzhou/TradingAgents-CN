@@ -29,6 +29,7 @@ class AddTrackRequest(BaseModel):
     initial_cash: Optional[float] = Field(None, description="初始资金，不传则按市场默认")
     initial_position_qty: Optional[float] = Field(None, description="初始持仓数量，不传则为0")
     initial_position_cost: Optional[float] = Field(None, description="初始持仓成本价，不传则用最近收盘价")
+    allow_short: bool = Field(False, description="是否允许 AI 卖空及回补")
 
 
 class StatusRequest(BaseModel):
@@ -44,6 +45,7 @@ class CreateBacktestRequest(BaseModel):
     price_mode: str = Field("close", description="close/avg/target")
     research_depth: str = Field("快速")
     selected_analysts: Optional[List[str]] = None
+    allow_short: bool = Field(False, description="是否允许回测卖空及回补")
 
 
 @router.post("/tracks", response_model=dict)
@@ -63,6 +65,7 @@ async def add_track(payload: AddTrackRequest, current_user: dict = Depends(get_c
             initial_cash=payload.initial_cash,
             initial_position_qty=payload.initial_position_qty,
             initial_position_cost=payload.initial_position_cost,
+            allow_short=payload.allow_short,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -145,6 +148,7 @@ async def create_backtest(
             price_mode=payload.price_mode,
             research_depth=payload.research_depth,
             selected_analysts=payload.selected_analysts,
+            allow_short=payload.allow_short,
         )
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -162,6 +166,7 @@ async def create_backtest(
                 price_mode=task["price_mode"],
                 research_depth=task["research_depth"],
                 selected_analysts=task.get("selected_analysts"),
+                allow_short=task.get("allow_short", False),
             )
         except Exception as e:  # noqa: BLE001
             await svc.mark_backtest_failed(task["backtest_id"], str(e))

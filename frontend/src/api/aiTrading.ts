@@ -47,6 +47,7 @@ export interface AITrack {
   deep_model?: string | null
   position_pct?: number
   price_mode?: string
+  allow_short?: boolean
   initial_cash?: number
   cash?: number
   position?: { quantity: number; avg_cost: number }
@@ -71,6 +72,7 @@ export interface AddTrackPayload {
   initial_cash?: number
   initial_position_qty?: number
   initial_position_cost?: number
+  allow_short?: boolean
 }
 
 export interface CreateBacktestPayload {
@@ -82,6 +84,7 @@ export interface CreateBacktestPayload {
   price_mode?: string
   research_depth?: string
   selected_analysts?: string[]
+  allow_short?: boolean
 }
 
 export interface BacktestStep {
@@ -115,6 +118,7 @@ export interface AIBacktest {
   currency: string
   days: number
   end_date: string
+  allow_short?: boolean
   window_start?: string
   window_end?: string
   status: 'queued' | 'running' | 'completed' | 'failed'

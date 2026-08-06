@@ -19,6 +19,7 @@ def create_risk_manager(llm, memory):
         news_report = state["news_report"]
         fundamentals_report = state["fundamentals_report"]
         sentiment_report = state["sentiment_report"]
+        trading_context = state.get("trading_context", "")
         trader_plan = state["investment_plan"]
 
         curr_situation = f"{market_research_report}\n\n{sentiment_report}\n\n{news_report}\n\n{fundamentals_report}"
@@ -48,6 +49,7 @@ def create_risk_manager(llm, memory):
 
 标的约束：
 {instrument_context}
+{trading_context}
 
 ---
 

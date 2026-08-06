@@ -17,6 +17,7 @@ def create_trader(llm, memory):
         sentiment_report = state["sentiment_report"]
         news_report = state["news_report"]
         fundamentals_report = state["fundamentals_report"]
+        trading_context = state.get("trading_context", "")
 
         # 使用统一的股票类型检测
         from tradingagents.utils.stock_utils import StockUtils
@@ -62,6 +63,7 @@ def create_trader(llm, memory):
 
 ⚠️ 重要提醒：当前分析的股票代码是 {company_name}，请使用正确的货币单位：{currency}（{currency_symbol}）
 {instrument_context}
+{trading_context}
 
 🔴 严格要求：
 - 股票代码 {company_name} 的公司名称必须严格按照基本面报告中的真实数据

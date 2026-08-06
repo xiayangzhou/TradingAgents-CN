@@ -33,10 +33,12 @@
       </el-table-column>
       <el-table-column label="持仓" width="140">
         <template #default="{ row }">
-          <span v-if="row.equity && row.equity.position_quantity > 0">
-            {{ row.equity.position_quantity }} @ {{ fmt(row.equity.avg_cost) }}
+          <span v-if="row.equity && row.equity.position_quantity !== 0">
+            {{ row.equity.position_quantity > 0 ? '多仓' : '空仓' }}
+            {{ Math.abs(row.equity.position_quantity) }} @ {{ fmt(row.equity.avg_cost) }}
           </span>
-          <span v-else class="muted">空仓</span>
+          <span v-else class="muted">无持仓</span>
+          <el-tag v-if="row.allow_short" size="small" type="warning" effect="plain">可做空</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="现金" width="130">
@@ -92,6 +94,7 @@
       <el-table-column label="固定区间" min-width="210">
         <template #default="{ row }">
           {{ row.window_start || `结束日前 ${row.days} 天` }} → {{ row.window_end || row.end_date }}
+          <el-tag v-if="row.allow_short" size="small" type="warning" effect="plain">可做空</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="状态/进度" width="180">
@@ -140,6 +143,10 @@
       <el-form :model="addForm" label-width="120px">
         <el-form-item label="股票代码" required>
           <el-input v-model="addForm.code" placeholder="美股如 AAPL；港股如 0700.HK；A股如 000001" />
+        </el-form-item>
+        <el-form-item label="允许做空">
+          <el-switch v-model="addForm.allow_short" />
+          <span class="hint">开启后，AI 的卖出决策可在无多仓时开立空头，买入决策会回补空头</span>
         </el-form-item>
         <el-form-item label="分析深度">
           <el-select v-model="addForm.research_depth" style="width: 100%">
@@ -215,6 +222,10 @@
             <el-option label="深度" value="深度" />
             <el-option label="全面" value="全面" />
           </el-select>
+        </el-form-item>
+        <el-form-item label="允许做空">
+          <el-switch v-model="backtestForm.allow_short" />
+          <span class="hint">开启后 SELL 可开空，BUY 可回补；默认关闭</span>
         </el-form-item>
         <el-form-item label="下单价格">
           <el-select v-model="backtestForm.price_mode" style="width: 100%">
@@ -355,7 +366,8 @@ const addForm = ref<AddTrackPayload>({
   position_pct: 1.0,
   initial_cash: undefined,
   initial_position_qty: undefined,
-  initial_position_cost: undefined
+  initial_position_cost: undefined,
+  allow_short: false
 })
 
 const detailVisible = ref(false)
@@ -374,6 +386,7 @@ const backtestForm = ref<CreateBacktestPayload>({
   research_depth: '快速',
   price_mode: 'close',
   position_pct: 1,
+  allow_short: false,
   initial_cash: undefined
 })
 let backtestPollTimer: ReturnType<typeof setInterval> | undefined
@@ -448,6 +461,7 @@ async function loadTracks() {
       research_depth: '快速',
       price_mode: 'close',
       position_pct: 1,
+      allow_short: false,
       initial_cash: undefined
     }
     backtestCreateVisible.value = true
@@ -499,7 +513,7 @@ async function loadTracks() {
   }
 
 function openAddDialog() {
-  addForm.value = { code: '', research_depth: '快速', price_mode: 'close', position_pct: 1.0, initial_cash: undefined, initial_position_qty: undefined, initial_position_cost: undefined }
+  addForm.value = { code: '', research_depth: '快速', price_mode: 'close', position_pct: 1.0, initial_cash: undefined, initial_position_qty: undefined, initial_position_cost: undefined, allow_short: false }
   addVisible.value = true
 }
 

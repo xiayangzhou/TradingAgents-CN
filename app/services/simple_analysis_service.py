@@ -1489,7 +1489,12 @@ class SimpleAnalysisService:
                 request.stock_code,
                 analysis_date,
                 progress_callback=graph_progress_callback,
-                task_id=task_id
+                task_id=task_id,
+                trading_context=(
+                    request.parameters.trading_context
+                    if request.parameters
+                    else None
+                ),
             )
 
             logger.info(f"✅ trading_graph.propagate 执行完成")
