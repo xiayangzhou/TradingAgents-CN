@@ -270,6 +270,20 @@
             <el-option label="偏多（证据允许时优先买入）" value="bullish" />
             <el-option label="偏空（允许做空时优先卖出）" value="bearish" />
           </el-select>
+          <span class="hint">当前：{{ decisionBiasText(backtestForm.decision_bias) }}</span>
+        </el-form-item>
+        <el-form-item label="资金/持仓比例">
+          <el-slider
+            v-model="backtestForm.position_pct"
+            :min="0.1"
+            :max="1"
+            :step="0.1"
+            show-stops
+          />
+          <span class="hint">
+            每次买入、卖出或开空最多使用
+            {{ Math.round((backtestForm.position_pct || 1) * 100) }}% 的资金/持仓
+          </span>
         </el-form-item>
         <el-form-item label="下单价格">
           <el-select v-model="backtestForm.price_mode" style="width: 100%">
