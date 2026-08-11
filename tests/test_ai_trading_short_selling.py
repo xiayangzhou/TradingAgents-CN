@@ -75,6 +75,38 @@ def test_trading_context_reaches_initial_graph_state():
     assert state["trading_context"] == "允许做空；SELL 可以开空"
 
 
+def test_active_short_context_does_not_treat_position_limit_as_forced_full_size():
+    track = _track(allow_short=True, position_pct=1.0)
+    track.update({
+        "currency": "USD",
+        "decision_bias": "active",
+    })
+
+    context = AITradingService._build_trading_context(track)
+
+    assert "最大仓位比例：100%" in context
+    assert "不是要求你强制满仓" in context
+    assert "只要方向性证据占优就选择 BUY 或 SELL" in context
+    assert "SELL 表示开立空头" in context
+    assert "BUY 表示回补" in context
+
+
+def test_bearish_bias_and_short_permission_produce_an_open_short_order():
+    service = AITradingService()
+    track = _track(allow_short=True, position_pct=0.5)
+    track.update({
+        "currency": "USD",
+        "decision_bias": "bearish",
+    })
+
+    context = service._build_trading_context(track)
+    side, quantity, note = service._resolve_side_quantity(track, "卖出", 100.0)
+
+    assert "优先 SELL 开空" in context
+    assert (side, quantity) == ("sell", 500)
+    assert note == "开立空头持仓"
+
+
 def test_short_equity_uses_cost_when_quote_is_unavailable():
     service = AITradingService()
 

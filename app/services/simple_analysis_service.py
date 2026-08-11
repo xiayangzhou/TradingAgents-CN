@@ -767,6 +767,12 @@ class SimpleAnalysisService:
                         "status": "pending",
                         "progress": 0,
                         "created_at": datetime.utcnow(),
+                    }, "$set": {
+                        "parameters": (
+                            request.parameters.model_dump()
+                            if request.parameters
+                            else {}
+                        ),
                     }},
                     upsert=True
                 )

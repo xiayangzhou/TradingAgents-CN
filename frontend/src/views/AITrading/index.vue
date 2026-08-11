@@ -39,6 +39,7 @@
           </span>
           <span v-else class="muted">无持仓</span>
           <el-tag v-if="row.allow_short" size="small" type="warning" effect="plain">可做空</el-tag>
+          <el-tag size="small" effect="plain">{{ decisionBiasText(row.decision_bias) }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="现金" width="130">
@@ -62,9 +63,10 @@
       <el-table-column label="最近分析日" width="120">
         <template #default="{ row }">{{ row.last_run_date || '—' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="280" fixed="right">
+      <el-table-column label="操作" width="350" fixed="right">
         <template #default="{ row }">
           <el-button size="small" @click="openDetail(row)">详情</el-button>
+          <el-button size="small" @click="openSettings(row)">策略</el-button>
           <el-button size="small" type="primary" @click="runNow(row)">立即运行</el-button>
           <el-button
             size="small"
@@ -95,6 +97,7 @@
         <template #default="{ row }">
           {{ row.window_start || `结束日前 ${row.days} 天` }} → {{ row.window_end || row.end_date }}
           <el-tag v-if="row.allow_short" size="small" type="warning" effect="plain">可做空</el-tag>
+          <el-tag size="small" effect="plain">{{ decisionBiasText(row.decision_bias) }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="状态/进度" width="180">
@@ -148,6 +151,15 @@
           <el-switch v-model="addForm.allow_short" />
           <span class="hint">开启后，AI 的卖出决策可在无多仓时开立空头，买入决策会回补空头</span>
         </el-form-item>
+        <el-form-item label="决策倾向">
+          <el-select v-model="addForm.decision_bias" style="width: 100%">
+            <el-option label="保守（证据不足时偏持有）" value="conservative" />
+            <el-option label="均衡（默认）" value="balanced" />
+            <el-option label="积极（减少持有、提高交易频率）" value="active" />
+            <el-option label="偏多（证据允许时优先买入）" value="bullish" />
+            <el-option label="偏空（允许做空时优先卖出）" value="bearish" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="分析深度">
           <el-select v-model="addForm.research_depth" style="width: 100%">
             <el-option label="快速（推荐，最快）" value="快速" />
@@ -184,6 +196,29 @@
       <template #footer>
         <el-button @click="addVisible = false">取消</el-button>
         <el-button type="primary" :loading="submitting" @click="submitAdd">添加</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 追踪策略设置 -->
+    <el-dialog v-model="settingsVisible" :title="`策略设置 - ${settingsTrack?.code || ''}`" width="480px">
+      <el-form :model="settingsForm" label-width="100px">
+        <el-form-item label="允许做空">
+          <el-switch v-model="settingsForm.allow_short" />
+          <span class="hint">SELL 可开空，BUY 可回补</span>
+        </el-form-item>
+        <el-form-item label="决策倾向">
+          <el-select v-model="settingsForm.decision_bias" style="width: 100%">
+            <el-option label="保守（证据不足时偏持有）" value="conservative" />
+            <el-option label="均衡（默认）" value="balanced" />
+            <el-option label="积极（减少持有、提高交易频率）" value="active" />
+            <el-option label="偏多（证据允许时优先买入）" value="bullish" />
+            <el-option label="偏空（允许做空时优先卖出）" value="bearish" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="settingsVisible = false">取消</el-button>
+        <el-button type="primary" :loading="settingsSaving" @click="saveSettings">保存</el-button>
       </template>
     </el-dialog>
 
@@ -226,6 +261,15 @@
         <el-form-item label="允许做空">
           <el-switch v-model="backtestForm.allow_short" />
           <span class="hint">开启后 SELL 可开空，BUY 可回补；默认关闭</span>
+        </el-form-item>
+        <el-form-item label="决策倾向">
+          <el-select v-model="backtestForm.decision_bias" style="width: 100%">
+            <el-option label="保守（证据不足时偏持有）" value="conservative" />
+            <el-option label="均衡（默认）" value="balanced" />
+            <el-option label="积极（减少持有、提高交易频率）" value="active" />
+            <el-option label="偏多（证据允许时优先买入）" value="bullish" />
+            <el-option label="偏空（允许做空时优先卖出）" value="bearish" />
+          </el-select>
         </el-form-item>
         <el-form-item label="下单价格">
           <el-select v-model="backtestForm.price_mode" style="width: 100%">
@@ -351,7 +395,8 @@ import {
   type AIBacktest,
   type AITrack,
   type AddTrackPayload,
-  type CreateBacktestPayload
+  type CreateBacktestPayload,
+  type DecisionBias
 } from '@/api/aiTrading'
 
 const loading = ref(false)
@@ -367,11 +412,19 @@ const addForm = ref<AddTrackPayload>({
   initial_cash: undefined,
   initial_position_qty: undefined,
   initial_position_cost: undefined,
-  allow_short: false
+  allow_short: false,
+  decision_bias: 'balanced'
 })
 
 const detailVisible = ref(false)
 const current = ref<AITrack | null>(null)
+const settingsVisible = ref(false)
+const settingsSaving = ref(false)
+const settingsTrack = ref<AITrack | null>(null)
+const settingsForm = ref<{ allow_short: boolean; decision_bias: DecisionBias }>({
+  allow_short: false,
+  decision_bias: 'balanced'
+})
 const backtestLoading = ref(false)
 const backtestSubmitting = ref(false)
 const backtests = ref<AIBacktest[]>([])
@@ -387,6 +440,7 @@ const backtestForm = ref<CreateBacktestPayload>({
   price_mode: 'close',
   position_pct: 1,
   allow_short: false,
+  decision_bias: 'balanced',
   initial_cash: undefined
 })
 let backtestPollTimer: ReturnType<typeof setInterval> | undefined
@@ -420,6 +474,15 @@ function backtestResultType(s: string): any {
 }
 function backtestResultText(s: string) {
   return ({ filled: '已成交', expired: '已作废', no_order: '未下单', pending: '待结算', error: '错误' } as Record<string, string>)[s] || s
+}
+function decisionBiasText(bias?: string) {
+  return ({
+    conservative: '保守',
+    balanced: '均衡',
+    active: '积极',
+    bullish: '偏多',
+    bearish: '偏空'
+  } as Record<string, string>)[bias || 'balanced'] || '均衡'
 }
 function disableFutureDate(date: Date) {
   return date.getTime() > Date.now()
@@ -462,6 +525,7 @@ async function loadTracks() {
       price_mode: 'close',
       position_pct: 1,
       allow_short: false,
+      decision_bias: 'balanced',
       initial_cash: undefined
     }
     backtestCreateVisible.value = true
@@ -513,7 +577,7 @@ async function loadTracks() {
   }
 
 function openAddDialog() {
-  addForm.value = { code: '', research_depth: '快速', price_mode: 'close', position_pct: 1.0, initial_cash: undefined, initial_position_qty: undefined, initial_position_cost: undefined, allow_short: false }
+  addForm.value = { code: '', research_depth: '快速', price_mode: 'close', position_pct: 1.0, initial_cash: undefined, initial_position_qty: undefined, initial_position_cost: undefined, allow_short: false, decision_bias: 'balanced' }
   addVisible.value = true
 }
 
@@ -548,6 +612,32 @@ async function openDetail(row: AITrack) {
     }
   } catch (e) {
     ElMessage.error('加载详情失败')
+  }
+}
+
+function openSettings(row: AITrack) {
+  settingsTrack.value = row
+  settingsForm.value = {
+    allow_short: Boolean(row.allow_short),
+    decision_bias: row.decision_bias || 'balanced'
+  }
+  settingsVisible.value = true
+}
+
+async function saveSettings() {
+  if (!settingsTrack.value) return
+  settingsSaving.value = true
+  try {
+    const res = await aiTradingApi.setSettings(settingsTrack.value.track_id, settingsForm.value)
+    if (res.success) {
+      ElMessage.success('交易策略已更新')
+      settingsVisible.value = false
+      await loadTracks()
+    }
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '更新策略失败')
+  } finally {
+    settingsSaving.value = false
   }
 }
 

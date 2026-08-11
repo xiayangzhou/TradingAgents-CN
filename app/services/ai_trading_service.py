@@ -47,6 +47,27 @@ MARKET_TYPE_CN = {"CN": "A股", "HK": "港股", "US": "美股"}
 MARKET_LOT_SIZE = {"CN": 100, "HK": 1, "US": 1}
 
 VALID_PRICE_MODES = ("close", "avg", "target")
+VALID_DECISION_BIASES = ("conservative", "balanced", "active", "bullish", "bearish")
+DECISION_BIAS_PROMPTS = {
+    "conservative": (
+        "决策倾向：保守。优先保护本金；证据不充分时可以 HOLD，但有明确趋势时仍应交易。"
+    ),
+    "balanced": (
+        "决策倾向：均衡。平衡机会与风险，基于证据在 BUY、SELL、HOLD 中选择。"
+    ),
+    "active": (
+        "决策倾向：积极。提高交易敏感度；只要方向性证据占优就选择 BUY 或 SELL，"
+        "仅在信号真正中性或数据不可用时 HOLD。"
+    ),
+    "bullish": (
+        "决策倾向：偏多。在风险可接受且证据不矛盾时优先 BUY；"
+        "只有明显看空证据才 SELL，不得无视实质性下行风险。"
+    ),
+    "bearish": (
+        "决策倾向：偏空。在允许做空且下行证据占优时优先 SELL 开空；"
+        "只有明确上行证据才 BUY，不得无视实质性上涨风险。"
+    ),
+}
 
 
 def _detect_market_and_code(code: str) -> Tuple[str, str]:
@@ -65,6 +86,11 @@ def _detect_market_and_code(code: str) -> Tuple[str, str]:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _normalize_decision_bias(value: Optional[str]) -> str:
+    bias = (value or "balanced").strip().lower()
+    return bias if bias in VALID_DECISION_BIASES else "balanced"
 
 
 class AITradingService:
@@ -94,6 +120,7 @@ class AITradingService:
         initial_position_qty: Optional[float] = None,
         initial_position_cost: Optional[float] = None,
         allow_short: bool = False,
+        decision_bias: str = "balanced",
     ) -> Dict[str, Any]:
         """添加一只追踪股票，并初始化其独立模拟账户。"""
         db = self._db()
@@ -162,6 +189,7 @@ class AITradingService:
             "position_pct": position_pct,
             "price_mode": price_mode,
             "allow_short": bool(allow_short),
+            "decision_bias": _normalize_decision_bias(decision_bias),
             "initial_cash": cash0,
             "cash": cash0,
             "position": init_position,
@@ -207,6 +235,24 @@ class AITradingService:
         res = await db["ai_trading_tracks"].update_one(
             {"user_id": user_id, "track_id": track_id},
             {"$set": {"status": status, "updated_at": _now_iso()}},
+        )
+        return res.matched_count > 0
+
+    async def set_trading_settings(
+        self,
+        user_id: str,
+        track_id: str,
+        *,
+        allow_short: bool,
+        decision_bias: str,
+    ) -> bool:
+        res = await self._db()["ai_trading_tracks"].update_one(
+            {"user_id": user_id, "track_id": track_id},
+            {"$set": {
+                "allow_short": bool(allow_short),
+                "decision_bias": _normalize_decision_bias(decision_bias),
+                "updated_at": _now_iso(),
+            }},
         )
         return res.matched_count > 0
 
@@ -292,6 +338,7 @@ class AITradingService:
         research_depth: str = "快速",
         selected_analysts: Optional[List[str]] = None,
         allow_short: bool = False,
+        decision_bias: str = "balanced",
     ) -> Dict[str, Any]:
         """创建一次性回测任务，并固化其结束日期。"""
         today = datetime.now(timezone.utc).date()
@@ -325,6 +372,7 @@ class AITradingService:
             "research_depth": research_depth,
             "selected_analysts": selected_analysts,
             "allow_short": bool(allow_short),
+            "decision_bias": _normalize_decision_bias(decision_bias),
             "status": "queued",
             "progress": 0,
             "total_days": 0,
@@ -380,6 +428,7 @@ class AITradingService:
         research_depth: str = "快速",
         selected_analysts: Optional[List[str]] = None,
         allow_short: bool = False,
+        decision_bias: str = "balanced",
         log_path: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
@@ -401,6 +450,7 @@ class AITradingService:
         if price_mode not in VALID_PRICE_MODES:
             price_mode = "close"
         cash0 = float(initial_cash) if initial_cash and initial_cash > 0 else INITIAL_CASH_BY_MARKET[market]
+        decision_bias = _normalize_decision_bias(decision_bias)
 
         def _log(msg: str):
             line = f"{datetime.now(timezone.utc).isoformat()} | {msg}"
@@ -446,6 +496,7 @@ class AITradingService:
             "position_pct": position_pct,
             "research_depth": research_depth,
             "allow_short": bool(allow_short),
+            "decision_bias": decision_bias,
             "days": days,
             "end_date": end_cut,
             "window_start": window[0]["date"],
@@ -478,6 +529,7 @@ class AITradingService:
                 "position_pct": position_pct,
                 "research_depth": research_depth,
                 "allow_short": bool(allow_short),
+                "decision_bias": decision_bias,
                 "initial_cash": cash0,
                 "initial_equity": cash0,
                 "selected_analysts": selected_analysts,
@@ -976,33 +1028,7 @@ class AITradingService:
         user_id = track["user_id"]
 
         quick_model, deep_model = await self._resolve_models(track)
-        pos = track.get("position", {}) or {}
-        pos_qty = int(pos.get("quantity", 0))
-        avg_cost = float(pos.get("avg_cost", 0.0) or 0.0)
-        allow_short = bool(track.get("allow_short", False))
-        if pos_qty > 0:
-            position_text = f"多头 {pos_qty} 股，平均成本 {avg_cost}"
-        elif pos_qty < 0:
-            position_text = f"空头 {abs(pos_qty)} 股，平均开仓价 {avg_cost}"
-        else:
-            position_text = "空仓"
-        if allow_short:
-            short_rule = (
-                "允许做空。若判断后续下跌且当前无多仓，SELL 表示开立空头；"
-                "若当前为空头，BUY 表示回补。不要把 SELL 仅理解为平多。"
-            )
-        else:
-            short_rule = (
-                "禁止做空。当前无多仓时不得建议 SELL 开空；此时应在 BUY 或 HOLD 中选择。"
-            )
-        trading_context = (
-            "\n模拟交易账户与执行约束（最终交易决策必须遵守）：\n"
-            f"- 当前现金：{float(track.get('cash', 0.0)):.4f} {track.get('currency', '')}\n"
-            f"- 当前持仓：{position_text}\n"
-            f"- 单次仓位比例：{float(track.get('position_pct', 1.0)):.0%}\n"
-            f"- {short_rule}\n"
-            "- 最终建议仍须明确输出 BUY/SELL/HOLD（买入/卖出/持有），执行器会据此下单。"
-        )
+        trading_context = self._build_trading_context(track)
         param_kwargs = dict(
             market_type=MARKET_TYPE_CN.get(market, "美股"),
             research_depth=track.get("research_depth") or "快速",
@@ -1040,6 +1066,42 @@ class AITradingService:
             "task_id": task_id,
             "decision": report.get("decision") or {},
         }
+
+    @staticmethod
+    def _build_trading_context(track: Dict[str, Any]) -> str:
+        """Build portfolio constraints injected into trader and risk-manager prompts."""
+        pos = track.get("position", {}) or {}
+        pos_qty = int(pos.get("quantity", 0))
+        avg_cost = float(pos.get("avg_cost", 0.0) or 0.0)
+        allow_short = bool(track.get("allow_short", False))
+        if pos_qty > 0:
+            position_text = f"多头 {pos_qty} 股，平均成本 {avg_cost}"
+        elif pos_qty < 0:
+            position_text = f"空头 {abs(pos_qty)} 股，平均开仓价 {avg_cost}"
+        else:
+            position_text = "空仓"
+        if allow_short:
+            short_rule = (
+                "允许做空。若判断后续下跌且当前无多仓，SELL 表示开立空头；"
+                "若当前为空头，BUY 表示回补。不要把 SELL 仅理解为平多。"
+            )
+        else:
+            short_rule = (
+                "禁止做空。当前无多仓时不得建议 SELL 开空；此时应在 BUY 或 HOLD 中选择。"
+            )
+        decision_bias = _normalize_decision_bias(track.get("decision_bias"))
+        bias_rule = DECISION_BIAS_PROMPTS[decision_bias]
+        return (
+            "\n模拟交易账户与执行约束（最终交易决策必须遵守）：\n"
+            f"- 当前现金：{float(track.get('cash', 0.0)):.4f} {track.get('currency', '')}\n"
+            f"- 当前持仓：{position_text}\n"
+            f"- 执行器单次最大仓位比例：{float(track.get('position_pct', 1.0)):.0%}。"
+            "这是下单数量上限，不是要求你强制满仓，也不是选择 HOLD 的理由；"
+            "你只负责判断方向，执行器负责仓位控制。\n"
+            f"- {short_rule}\n"
+            f"- {bias_rule}\n"
+            "- 最终建议仍须明确输出 BUY/SELL/HOLD（买入/卖出/持有），执行器会据此下单。"
+        )
 
     async def _resolve_models(self, track: Dict[str, Any]) -> Tuple[str, str]:
         """确定分析使用的模型：优先 track 覆盖，否则取系统启用的默认模型。"""

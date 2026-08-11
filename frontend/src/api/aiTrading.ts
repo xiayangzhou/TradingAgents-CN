@@ -1,5 +1,7 @@
 import { ApiClient } from './request'
 
+export type DecisionBias = 'conservative' | 'balanced' | 'active' | 'bullish' | 'bearish'
+
 export interface AITrackEquity {
   cash: number
   position_quantity: number
@@ -48,6 +50,7 @@ export interface AITrack {
   position_pct?: number
   price_mode?: string
   allow_short?: boolean
+  decision_bias?: DecisionBias
   initial_cash?: number
   cash?: number
   position?: { quantity: number; avg_cost: number }
@@ -73,6 +76,7 @@ export interface AddTrackPayload {
   initial_position_qty?: number
   initial_position_cost?: number
   allow_short?: boolean
+  decision_bias?: DecisionBias
 }
 
 export interface CreateBacktestPayload {
@@ -85,6 +89,7 @@ export interface CreateBacktestPayload {
   research_depth?: string
   selected_analysts?: string[]
   allow_short?: boolean
+  decision_bias?: DecisionBias
 }
 
 export interface BacktestStep {
@@ -119,6 +124,7 @@ export interface AIBacktest {
   days: number
   end_date: string
   allow_short?: boolean
+  decision_bias?: DecisionBias
   window_start?: string
   window_end?: string
   status: 'queued' | 'running' | 'completed' | 'failed'
@@ -158,6 +164,12 @@ export const aiTradingApi = {
   },
   async setStatus(trackId: string, status: 'active' | 'paused') {
     return ApiClient.put<{ status: string }>(`/api/ai-trading/tracks/${trackId}/status`, { status })
+  },
+  async setSettings(trackId: string, data: { allow_short: boolean; decision_bias: DecisionBias }) {
+    return ApiClient.put<{ allow_short: boolean; decision_bias: DecisionBias }>(
+      `/api/ai-trading/tracks/${trackId}/settings`,
+      data
+    )
   },
   async deleteTrack(trackId: string) {
     return ApiClient.delete<{ deleted: boolean }>(`/api/ai-trading/tracks/${trackId}`)
