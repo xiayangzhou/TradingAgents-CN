@@ -107,6 +107,39 @@ def test_bearish_bias_and_short_permission_produce_an_open_short_order():
     assert note == "开立空头持仓"
 
 
+def test_partial_short_limit_uses_initial_principal_not_sale_proceeds():
+    service = AITradingService()
+    track = _track(allow_short=True, position_pct=0.25)
+    track["cash"] = 200_000.0
+
+    side, quantity, _ = service._resolve_side_quantity(track, "卖出", 100.0)
+
+    assert (side, quantity) == ("sell", 250)
+    assert quantity * 100.0 == track["initial_cash"] * 0.25
+
+
+def test_directional_limit_orders_fill_on_favorable_gaps():
+    service = AITradingService()
+    bar = {"open": 314.0, "low": 311.0, "high": 316.0}
+
+    assert service._resolve_limit_fill_price("sell", 303.0, bar) == 314.0
+    assert service._resolve_limit_fill_price("sell", 320.0, bar) is None
+    assert service._resolve_limit_fill_price("buy", 320.0, bar) == 314.0
+    assert service._resolve_limit_fill_price("buy", 300.0, bar) is None
+
+
+def test_short_quantity_is_recapped_at_favorable_gap_fill_price():
+    service = AITradingService()
+    track = _track(allow_short=True, position_pct=0.25)
+
+    quantity = service._cap_short_fill_quantity(
+        track, "sell", fill_price=120.0, requested_quantity=250
+    )
+
+    assert quantity == 208
+    assert quantity * 120.0 <= track["initial_cash"] * 0.25
+
+
 def test_short_equity_uses_cost_when_quote_is_unavailable():
     service = AITradingService()
 

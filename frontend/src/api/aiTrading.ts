@@ -20,6 +20,7 @@ export interface AITrackOrder {
   code: string
   side: 'buy' | 'sell' | null
   order_price?: number | null
+  fill_bar_open?: number | null
   quantity: number
   status: 'pending' | 'filled' | 'expired' | 'skipped' | string
   decision_date?: string
@@ -100,6 +101,11 @@ export interface BacktestStep {
   side?: 'buy' | 'sell' | null
   quantity?: number
   order_price?: number | null
+  fill_price?: number | null
+  fill_bar_date?: string
+  fill_bar_open?: number | null
+  fill_bar_low?: number
+  fill_bar_high?: number
   result: 'filled' | 'expired' | 'no_order' | 'pending' | 'error' | string
   confidence?: number
   reasoning?: string

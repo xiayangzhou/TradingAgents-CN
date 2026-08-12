@@ -353,6 +353,16 @@
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="次日区间/成交" min-width="210">
+          <template #default="{ row }">
+            <span v-if="row.fill_bar_date">
+              {{ row.fill_bar_date }}:
+              [{{ fmt(row.fill_bar_low) }}, {{ fmt(row.fill_bar_high) }}]
+              <span v-if="row.fill_price != null"> → {{ fmt(row.fill_price) }}</span>
+            </span>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="账户权益" width="125">
           <template #default="{ row }">{{ fmt(row.account?.equity) }}</template>
         </el-table-column>

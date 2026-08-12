@@ -598,18 +598,44 @@ class AITradingService:
                     summary["pending"] += 1
                 else:
                     lo = float(next_bar["low"]); hi = float(next_bar["high"])
+                    step.update({
+                        "fill_bar_date": next_bar["date"],
+                        "fill_bar_open": next_bar.get("open"),
+                        "fill_bar_low": lo,
+                        "fill_bar_high": hi,
+                    })
+                    fill_price = None
                     if math.isnan(lo) or math.isnan(hi):
                         step["result"] = "pending"  # 次日行情未就绪，无法结算
                         summary["pending"] += 1
                         _log(f"    次日 {next_bar['date']} 行情未就绪，挂起结算")
-                    elif lo <= float(order_price) <= hi:
-                        realized_delta = _apply_fill_local(side, float(order_price), int(qty))
-                        step["result"] = "filled"
-                        step["fill_price"] = float(order_price)
-                        step["realized_delta"] = realized_delta
-                        summary["filled"] += 1
-                        _log(f"    成交 {side} {qty} @ {order_price}（次日 {next_bar['date']} 区间 [{lo},{hi}]）")
                     else:
+                        fill_price = self._resolve_limit_fill_price(
+                            side, float(order_price), next_bar
+                        )
+                    if not math.isnan(lo) and not math.isnan(hi) and fill_price is not None:
+                        fill_qty = self._cap_short_fill_quantity(
+                            _pseudo_track(), side, fill_price, int(qty)
+                        )
+                        if fill_qty > 0:
+                            if fill_qty != qty:
+                                step["requested_quantity"] = qty
+                                step["quantity"] = fill_qty
+                                step["note"] = "按基础本金保证金上限部分成交"
+                            realized_delta = _apply_fill_local(side, fill_price, fill_qty)
+                            step["result"] = "filled"
+                            step["fill_price"] = fill_price
+                            step["realized_delta"] = realized_delta
+                            summary["filled"] += 1
+                            _log(
+                                f"    成交 {side} {fill_qty} @ {fill_price}（限价 {order_price}，"
+                                f"次日 {next_bar['date']} 区间 [{lo},{hi}]）"
+                            )
+                        else:
+                            step["result"] = "no_order"
+                            step["note"] = "基础本金保证金上限不足以开立空头"
+                            summary["no_order"] += 1
+                    elif not math.isnan(lo) and not math.isnan(hi):
                         step["result"] = "expired"
                         summary["expired"] += 1
                         _log(f"    作废 {side} {qty} @ {order_price}（不在次日区间 [{lo},{hi}]）")
@@ -690,6 +716,49 @@ class AITradingService:
     # ------------------------------------------------------------------ #
     # 结算逻辑
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _resolve_limit_fill_price(
+        side: str,
+        limit_price: float,
+        bar: Dict[str, Any],
+    ) -> Optional[float]:
+        """Return a directional limit fill, using open price for favorable gaps."""
+        try:
+            low = float(bar["low"])
+            high = float(bar["high"])
+            limit_price = float(limit_price)
+        except (KeyError, TypeError, ValueError):
+            return None
+        if any(math.isnan(value) for value in (low, high, limit_price)):
+            return None
+
+        try:
+            open_price = float(bar.get("open"))
+            if math.isnan(open_price):
+                open_price = None
+        except (TypeError, ValueError):
+            open_price = None
+
+        if side == "buy":
+            if low > limit_price:
+                return None
+            return round(
+                min(limit_price, open_price)
+                if open_price is not None
+                else limit_price,
+                6,
+            )
+        if side == "sell":
+            if high < limit_price:
+                return None
+            return round(
+                max(limit_price, open_price)
+                if open_price is not None
+                else limit_price,
+                6,
+            )
+        return None
+
     async def _settle_order(self, track: Dict[str, Any], order: Dict[str, Any]) -> Dict[str, Any]:
         """用"下一交易日"的 high/low 判断挂单是否成交并更新账户。"""
         db = self._db()
@@ -716,45 +785,67 @@ class AITradingService:
         low = float(next_bar["low"])
         high = float(next_bar["high"])
         price = float(order["order_price"])
-        filled = low <= price <= high
+        fill_price = self._resolve_limit_fill_price(order["side"], price, next_bar)
+        fill_qty = (
+            self._cap_short_fill_quantity(
+                track, order["side"], fill_price, int(order["quantity"])
+            )
+            if fill_price is not None
+            else int(order["quantity"])
+        )
+        margin_blocked = fill_price is not None and fill_qty <= 0
         now = _now_iso()
 
-        if not filled:
+        if fill_price is None or margin_blocked:
+            note = (
+                "基础本金保证金上限不足以开立空头"
+                if margin_blocked
+                else "限价未达到可成交条件，挂单失效"
+            )
             await db["ai_trading_orders"].update_one(
                 {"_id": order["_id"]},
                 {"$set": {
                     "status": "expired",
                     "settled_at": now,
                     "fill_bar_date": next_bar["date"],
+                    "fill_bar_open": next_bar.get("open"),
                     "fill_bar_low": low,
                     "fill_bar_high": high,
-                    "note": "限价未落在下一交易日振幅内，挂单失效",
+                    "note": note,
                 }},
             )
             logger.info(f"🤖 [AI追踪] {code} 挂单未成交 price={price} 不在 [{low},{high}]")
             return {"status": "expired", "order_price": price, "bar_date": next_bar["date"], "low": low, "high": high}
 
         # 成交 -> 更新账户
-        acct = await self._apply_fill(track, order, fill_price=price)
+        filled_order = {**order, "quantity": fill_qty}
+        acct = await self._apply_fill(track, filled_order, fill_price=fill_price)
+        requested_qty = int(order["quantity"])
         await db["ai_trading_orders"].update_one(
             {"_id": order["_id"]},
             {"$set": {
                 "status": "filled",
                 "settled_at": now,
-                "fill_price": price,
+                "fill_price": fill_price,
+                "requested_quantity": requested_qty,
+                "quantity": fill_qty,
                 "fill_bar_date": next_bar["date"],
+                "fill_bar_open": next_bar.get("open"),
                 "fill_bar_low": low,
                 "fill_bar_high": high,
                 "realized_pnl_delta": acct.get("realized_pnl_delta", 0.0),
                 "note": "成交",
             }},
         )
-        logger.info(f"🤖 [AI追踪] {code} 挂单成交 {order['side']} qty={order['quantity']} @ {price}")
+        logger.info(
+            f"🤖 [AI追踪] {code} 挂单成交 {order['side']} "
+            f"qty={fill_qty} @ {fill_price} (limit={price}, requested={requested_qty})"
+        )
         return {
             "status": "filled",
             "side": order["side"],
-            "quantity": order["quantity"],
-            "fill_price": price,
+            "quantity": fill_qty,
+            "fill_price": fill_price,
             "bar_date": next_bar["date"],
             **acct,
         }
@@ -998,8 +1089,8 @@ class AITradingService:
                 return (None, 0, "无多头持仓且未启用做空")
 
             baseline = float(
-                track.get("initial_equity")
-                or track.get("initial_cash")
+                track.get("initial_cash")
+                or track.get("initial_equity")
                 or max(cash + pos_qty * price, 0.0)
             )
             max_short_qty = _round_lot(int((baseline * pct) // price))
@@ -1010,6 +1101,35 @@ class AITradingService:
             return ("sell", qty, "开立空头持仓" if pos_qty == 0 else "增加空头持仓")
         # 持有
         return (None, 0, "AI建议持有")
+
+    @staticmethod
+    def _cap_short_fill_quantity(
+        track: Dict[str, Any],
+        side: str,
+        fill_price: float,
+        requested_quantity: int,
+    ) -> int:
+        """Cap new short notional by initial principal at the actual fill price."""
+        requested = max(int(requested_quantity), 0)
+        pos_qty = int((track.get("position") or {}).get("quantity", 0))
+        if side != "sell" or pos_qty > 0 or not track.get("allow_short", False):
+            return requested
+
+        market = track.get("market", "US")
+        lot = MARKET_LOT_SIZE.get(market, 1)
+        baseline = float(
+            track.get("initial_cash")
+            or track.get("initial_equity")
+            or 0.0
+        )
+        pct = min(max(float(track.get("position_pct", 1.0)), 0.01), 1.0)
+        max_total = int((baseline * pct) // float(fill_price))
+        if lot > 1:
+            max_total = (max_total // lot) * lot
+        remaining = max(max_total - abs(pos_qty), 0)
+        if lot > 1:
+            remaining = (remaining // lot) * lot
+        return min(requested, remaining)
 
     # ------------------------------------------------------------------ #
     # 分析调用（复用 SimpleAnalysisService）
